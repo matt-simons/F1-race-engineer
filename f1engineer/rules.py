@@ -197,8 +197,8 @@ class RulesEngine:
                 self._coach(inc)
 
     def _coach(self, inc: Incident) -> None:
-        if self.mode == "qualifying":
-            return  # push laps are silent; the in-lap debrief lists these
+        if self.mode == "qualifying" or self.calls.opening:
+            return  # qualifying: the in-lap debrief lists these; race start: not now
         where = inc.corner
         n = 1
         if where:
@@ -279,7 +279,7 @@ class RulesEngine:
         pct = st["ers_store_energy"] / 4e6 * 100
         if pct < BATTERY_LOW_PCT and not self._battery_low:
             self._battery_low = True
-            self.calls.say(f"Battery's low, {pct:.0f} percent. Harvest for a lap.", P2,
+            self.calls.say(f"Battery's low, {int(pct)} percent. Harvest for a lap.", P2,
                            key="battery", expires_s=30)
         elif pct > BATTERY_LOW_PCT + 15:
             self._battery_low = False

@@ -16,6 +16,7 @@ from . import speech
 from .calls import P1, P2, CallManager
 from .state import SessionState
 from .damage_calls import DamageCalls
+from .race_calls import RaceCalls
 from .rules import RulesEngine
 from .timing import body_slip_deg, traffic
 from .timing_calls import TimingCalls
@@ -62,8 +63,6 @@ class Engineer:
         self._assists_since = 0.0
         self._safety_car = 0
         self._invalid_called_lap: int | None = None
-        self._position: int | None = None
-        self._position_pending: tuple[int, float] | None = None
         self._last_press: dict[str, float] = {}
         self._spinning = False
         self._spin_at = -1e9
@@ -71,6 +70,7 @@ class Engineer:
         self.timing = TimingCalls(state, calls)
         self.damage = DamageCalls(state, calls)
         self.rules = RulesEngine(state, calls)
+        self.race = RaceCalls(state, calls)
         self.timing.rules = self.rules
         state.subscribe(self._on_state_event)
 
@@ -80,7 +80,6 @@ class Engineer:
             self._radio_check_done = False
             self._assists = None
             self._safety_car = 0
-            self._position = None
             self._invalid_called_lap = None
             self._buttons_held = 0
             self._spinning = False
@@ -89,6 +88,7 @@ class Engineer:
             self.timing.reset()
             self.damage.reset()
             self.rules.reset()
+            self.race.reset()
         elif kind == "lap_complete":
             self._lap_complete(payload["lap"])
             self.rules.lap_complete(payload["lap"].lap_num)
@@ -100,7 +100,10 @@ class Engineer:
     def update(self) -> None:
         """Call after every packet: checks things that change gradually."""
         s = self.state
-        if not self._radio_check_done and s.session and s.status:
+        race = self.calls.mode == "race"
+        if race:
+            self.race.update()  # its own radio check on the grid
+        elif not self._radio_check_done and s.session and s.status:
             # The game applies your assists a few seconds after the session
             # starts, so wait until you're moving and they've settled.
             now = self.calls.clock()
@@ -122,8 +125,6 @@ class Engineer:
                     and lap["driver_status"] in (1, 4):
                 self._invalid_called_lap = n
                 self.calls.say("Track limits, that lap's deleted.", P2, key="invalid")
-            if self.calls.mode == "race":
-                self._track_position(lap["car_position"])
             self._check_spin()
         self.timing.update()
         self.damage.update()
@@ -182,6 +183,9 @@ class Engineer:
                        P2, key="radio_check", expires_s=120)
 
     def _lap_complete(self, lap) -> None:
+        if self.calls.mode == "race":
+            self.race.lap_complete(lap)
+            return
         if not lap.lap_time_ms:
             return
         # Spun or abandoned laps aren't a fair comparison ("12 seconds quicker").
@@ -210,24 +214,6 @@ class Engineer:
         self.calls.say(text, P2, key="lap_time", expires_s=20 if mode == "qualifying" else 30,
                        push_ok=mode == "qualifying")
 
-    def _track_position(self, pos: int) -> None:
-        now = self.calls.clock()
-        if self._position is None:
-            self._position = pos
-            return
-        if pos == self._position:
-            self._position_pending = None
-            return
-        if not self._position_pending or self._position_pending[0] != pos:
-            self._position_pending = (pos, now)
-            return
-        if now - self._position_pending[1] >= 2.0:  # ignore flicker side by side
-            gained = pos < self._position
-            self._position = pos
-            self._position_pending = None
-            self.calls.say(f"{'Good job, ' if gained else ''}{speech.position(pos)}.", P2,
-                           key="position", expires_s=15)
-
     def _safety_car_change(self, old: int, new: int) -> None:
         if new == 1:
             self.calls.say("Safety car, safety car. No overtaking.", P1, key="sc")
@@ -238,6 +224,8 @@ class Engineer:
 
     def _event(self, e: dict[str, Any]) -> None:
         self.damage.on_event(e)
+        if self.calls.mode == "race":
+            self.race.on_event(e)
         code = e["code"]
         me = self.state.player_idx
         if code == "PENA" and e.get("vehicle_idx") == me:
@@ -254,12 +242,8 @@ class Engineer:
                 self.calls.say(text, P1 if ptype != 5 else P2, key="penalty")
         elif code == "RDFL":
             self.calls.say("Red flag, red flag. Session stopped.", P1, key="red_flag")
-        elif code == "CHQF" and self.calls.mode == "race":
-            self.calls.say("Chequered flag. Great job, bring it home.", P1, key="chequered")
         elif code == "DRSE" and self.calls.mode == "race":
             self.calls.say("DRS enabled.", P2, key="drs")
-        elif code == "FTLP" and e.get("vehicle_idx") == me and self.calls.mode == "race":
-            self.calls.say("That's the fastest lap. Purple.", P2, key="fastest_lap")
 
     # -- push-to-talk ------------------------------------------------------
     def _button(self, mask: int) -> None:

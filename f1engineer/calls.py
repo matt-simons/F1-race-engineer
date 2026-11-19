@@ -188,7 +188,8 @@ class CallManager:
         self.current: Call | None = None
         self.speaking_until = 0.0
         self.p3_count: dict[int, int] = {}
-        self.lost_laps: set[int] = set()  # push laps that are gone, so the radio can open
+        self.lost_laps: set[int] = set()
+        self.opening = False  # race start: urgent calls only, until the opening corners are done  # push laps that are gone, so the radio can open
         self.history: list[tuple[float, Call]] = []
         self._seq = 0
         self._lock = threading.RLock()
@@ -276,6 +277,8 @@ class CallManager:
     def _allowed(self, call: Call, now: float) -> bool:
         if call.priority == P1:
             return True
+        if self.opening:
+            return False
         mode = self.mode
         lap = self.state.lap
         if mode == "qualifying" and self.on_push_lap() and not call.push_ok:

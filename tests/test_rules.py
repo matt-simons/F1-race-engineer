@@ -219,7 +219,7 @@ class TestRace(unittest.TestCase):
         rig.feed(S.car_status(rig.h(P.PACKET_CAR_STATUS), ers=0.3e6))
         frame(rig, 100)
         self.assertEqual([c.text for c in rig.calls.queue if c.key == "battery"],
-                         ["Battery's low, 8 percent. Harvest for a lap."])
+                         ["Battery's low, 7 percent. Harvest for a lap."])
 
 
 if __name__ == "__main__":
