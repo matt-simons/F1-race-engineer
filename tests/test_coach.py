@@ -143,8 +143,8 @@ class TestGuard(unittest.TestCase):
             self.assertTrue(coach.on)  # a bad reply isn't an API failure
 
     def test_rejected_reply_gets_one_retry_with_feedback(self):
-        client = FakeClient({"say": True, "text": "Hamilton's quicker in sector two, he's "
-                                                  "finding time there."},
+        client = FakeClient({"say": True, "text": "Hamilton's quicker in sector two, he gets "
+                                                  "the exit right."},
                             {"say": True, "text": "Hamilton's quicker in sector two, "
                                                   "nine tenths. Match the exit there."})
         calls, coach = rig(client)
@@ -155,6 +155,40 @@ class TestGuard(unittest.TestCase):
         retry = client.messages.requests[1]["messages"]
         self.assertEqual([m["role"] for m in retry], ["user", "assistant", "user"])
         self.assertIn("he/she", retry[-1]["content"])
+
+    def test_instructions_for_where_the_car_is_now_are_caught(self):
+        from f1engineer.coach import unsupported
+        for reply in ("Stay focused, the first braking zone is coming up fast.",
+                      "Keep it clean into the first corner.",
+                      "Big stop at the next corner, careful."):
+            self.assertTrue(any("said seconds later" in b for b in unsupported(reply, "")),
+                            reply)
+        self.assertEqual(unsupported("Great start, up three to P4.", "P4"), [])
+
+    def test_out_of_date_reply_is_dropped(self):
+        client = FakeClient({"say": True, "text": "Piastri's right behind, defend."})
+        calls, coach = rig(client)
+        coach.say("race_advice", {}, "Piastri's quicker in sector three.", P2, key="advice",
+                  valid=lambda: False)  # position changed while Haiku was answering
+        self.assertEqual(queued(calls), [])
+
+    def test_pronouns_rewritten_not_rejected(self):
+        from f1engineer.coach import neutral_pronouns
+        self.assertEqual(neutral_pronouns("Piastri 0.1 behind, so keep your head on him."),
+                         "Piastri 0.1 behind, so keep your head on them.")
+        self.assertEqual(neutral_pronouns("He's closing, hold his car up."),
+                         "They're closing, hold their car up.")
+
+    def test_self_correction_is_caught(self):
+        from f1engineer.coach import unsupported
+        self.assertTrue(unsupported("Lap one done, 1 14.7 ahead? No, Piastri is 1.6 ahead.",
+                                    "1 14.7 1.6"))
+
+    def test_zero_padded_lap_time_is_supported(self):
+        calls, coach = rig(FakeClient({"say": True, "text": "1 09.1, fastest lap of the race."}))
+        coach.say("race_lap", {"lap_time_ms": 69141}, "1 oh 9.1. That's the fastest lap.",
+                  P2, key="lap_time")
+        self.assertEqual(queued(calls)[-1][0], "1 09.1, fastest lap of the race.")
 
     def test_meta_text_is_caught(self):
         from f1engineer.coach import unsupported

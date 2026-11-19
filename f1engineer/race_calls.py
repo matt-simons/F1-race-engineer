@@ -65,19 +65,28 @@ class RaceCalls:
         self._pending_pos: tuple[int, float] | None = None
         self._last_pos_call = -1e9
         self._gaps_prev: dict[str, tuple[str, float]] = {}
+        self._gaps_raw: dict[str, tuple[str, float]] = {}
         self._fastest_lap_pending = False
         self._finished = False
         self._advice_due: tuple[float, dict | None, str | None] | None = None
         self.calls.opening = False
 
+    def _position_unchanged(self):
+        """A check for the call queue: still true only while you hold the
+        position you had when the call was made. Real race: "Piastri's 0.05
+        behind, defend" was said four seconds after Piastri got past."""
+        pos = self.state.lap["car_position"] if self.state.lap else None
+        return lambda: bool(self.state.lap) and self.state.lap["car_position"] == pos
+
     def _say(self, kind: str, facts: dict, text: str, priority: int, key: str,
-             expires_s: float, must_say: list | None = None) -> None:
+             expires_s: float, must_say: list | None = None,
+             valid=None) -> None:
         coach = getattr(self, "coach", None)
         if coach is not None:
             coach.say(kind, facts, text, priority, key=key, expires_s=expires_s,
-                      must_say=must_say)
+                      must_say=must_say, valid=valid)
         else:
-            self.calls.say(text, priority, key=key, expires_s=expires_s)
+            self.calls.say(text, priority, key=key, expires_s=expires_s, valid=valid)
 
     # -- events ------------------------------------------------------------------
     def on_event(self, e: dict[str, Any]) -> None:
@@ -290,7 +299,7 @@ class RaceCalls:
                      "laps_left": max(0, (s.session or {}).get("total_laps", 0) - lap.lap_num)}
             # Lap comparison goes with the advice call only, so the two don't repeat.
             self._say("race_lap", facts, " ".join(parts), P2, key="lap_time",
-                      expires_s=40, must_say=must)
+                      expires_s=25, must_say=must, valid=self._position_unchanged())
         # The advice is its own short call (one long call never finds a
         # straight long enough before the next braking zone), decided a few
         # seconds on, when everyone's sector times for this lap are in.
@@ -309,7 +318,8 @@ class RaceCalls:
             if analysis:
                 facts["this_lap_vs_your_best"] = {k: v for k, v in analysis.items()
                                                   if not k.startswith("_")}
-            self._say("race_advice", facts, advice, P2, key="advice", expires_s=60)
+            self._say("race_advice", facts, advice, P2, key="advice", expires_s=45,
+                      valid=self._position_unchanged())
 
     def gaps_text(self) -> str:
         """'Russell 1.2 ahead, you're catching, three tenths a lap. Gap behind 2.4.'"""
@@ -348,8 +358,9 @@ class RaceCalls:
     def _trend(self, side: str, who: str, gap: float) -> float | None:
         """How much the gap to the same car shrank since last lap (positive =
         closing). None if it's a different car from last lap."""
-        prev = self._gaps_prev.get(side)
-        self._gaps_prev[side] = (who, gap)
+        prev = self._gaps_raw.get(side)
+        self._gaps_raw[side] = (who, gap)
+        self._gaps_prev[side] = (who, round(gap, 1))  # for the coach, as said: "2.4", not 2.367
         if prev is None or prev[0] != who:
             return None
         return prev[1] - gap

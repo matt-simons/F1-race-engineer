@@ -125,6 +125,26 @@ class TestLaps(unittest.TestCase):
             "Car ahead 1.5 ahead, you're catching, five tenths a lap."))
 
 
+class TestStaleCalls(unittest.TestCase):
+    def test_lap_call_dropped_if_position_changed_before_it_is_said(self):
+        # Real: "Piastri's 0.05 behind, defend" said after Piastri got past.
+        rig = race()
+        lap(rig)
+        event(rig, "LGOT")
+        rig.t += 31
+        lap(rig, dist=1900.0, pos=3)
+        rig.calls.queue.clear()
+        for d in (100.0, 2000.0, 5300.0):
+            rig.t += 30
+            lap(rig, n=1, dist=d, pos=3, ahead_ms=1600)
+            rig.feed(S.car_telemetry(rig.h(P.PACKET_CAR_TELEMETRY)))
+        lap(rig, n=2, dist=5.0, pos=3, last_ms=76565, ahead_ms=1600)
+        call = next(c for c in rig.calls.queue if c.key == "lap_time")
+        self.assertTrue(call.valid())
+        lap(rig, n=2, dist=50.0, pos=4, ahead_ms=200)  # passed before it was said
+        self.assertFalse(call.valid())
+
+
 class TestResult(unittest.TestCase):
     def test_result_from_the_back(self):
         rig = race()

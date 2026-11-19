@@ -62,7 +62,10 @@ more, but never contradict the draft.
 - Numbers exactly as in the facts or draft, as digits: lap times "1 35.0", gaps \
 "2.2 ahead". Never round, never "about", "nearly" or "and a half". Small deltas as "four tenths", "a tenth". Distances "13 metres", speeds \
 "10 k's". No unit symbols.
-- Only mention a corner or sector the facts name; you can't see where the car is now.
+- Every call is spoken several seconds after the moment it's about, so you never know \
+where the car is when it's heard. Don't give instructions for "the next corner", "the \
+first braking zone" or anything "coming up"; advice is for next time round. Only \
+mention a corner or sector the facts name.
 - Other drivers: their names or "the car ahead". Never he or she.
 - Never talk about yourself, the draft or the facts, and never apologise: every word \
 goes straight to the driver's headset.
@@ -92,6 +95,7 @@ class Request:
     key: str
     expires_s: float
     must_say: list[str] = field(default_factory=list)
+    valid: Callable[[], bool] | None = None   # checked again just before it's spoken
     created: float = field(default_factory=time.monotonic)
 
 
@@ -122,6 +126,8 @@ def _spoken_times(obj) -> list[str]:
         for k, v in obj.items():
             if k.endswith("_ms") and isinstance(v, int) and v > 10000:
                 out.append(lap_time(v))
+                m, rest = divmod(round(v / 100), 600)  # also "1 09.1" and "1:09.1"
+                out += [f"{m} {rest / 10:04.1f}", f"{m}:{rest / 10:04.1f}"]
             else:
                 out += _spoken_times(v)
     elif isinstance(obj, (list, tuple)):
@@ -132,6 +138,21 @@ def _spoken_times(obj) -> list[str]:
 
 class _Unsupported(Exception):
     pass
+
+
+_PRONOUNS = [(r"\bhe's\b", "they're"), (r"\bshe's\b", "they're"), (r"\bhe is\b", "they are"),
+             (r"\bshe is\b", "they are"), (r"\bhe has\b", "they have"),
+             (r"\bshe has\b", "they have"), (r"\bhim\b", "them"), (r"\bhis\b", "their"),
+             (r"\bhers\b", "theirs")]
+
+
+def neutral_pronouns(text: str) -> str:
+    """Rewrite the common forms ('hold him off', "he's closing") so a good
+    reply isn't thrown away for them; a bare he/she is left for the check."""
+    for pattern, repl in _PRONOUNS:
+        text = re.sub(pattern, lambda m: repl.capitalize() if m.group(0)[0].isupper() else repl,
+                      text, flags=re.I)
+    return text
 
 
 def unsupported(reply: str, source: str) -> list[str]:
@@ -146,6 +167,12 @@ def unsupported(reply: str, source: str) -> list[str]:
         bad.append("an approximate number")
     if re.search(r"\b(sorry|let me|draft|the facts|json|as an ai|i think|apolog)", reply, re.I):
         bad.append("talking about itself or the draft")
+    if "?" in reply:  # real: "1 14.7 ahead? No, Piastri is 1.6 ahead"
+        bad.append("a question or self-correction")
+    if re.search(r"\b(coming up|up next|next (corner|turn|braking zone)|(into|through|at) the "
+                 r"(first|next) (corner|turn|braking zone|chicane)|first braking zone|"
+                 r"into turn \w+ now)\b", reply, re.I):
+        bad.append("an instruction for where the car is now (it's said seconds later)")
     for m in re.finditer(r"\bturns? (\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
                          r"(?:(?:,| and| to) (\d+))*", reply, re.I):
         words = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
@@ -201,13 +228,15 @@ class Coach:
 
     # -- public ------------------------------------------------------------------
     def say(self, kind: str, facts: dict[str, Any], fallback: str | None, priority: int,
-            key: str, expires_s: float = 30.0, must_say: list[str] | None = None) -> None:
+            key: str, expires_s: float = 30.0, must_say: list[str] | None = None,
+            valid: Callable[[], bool] | None = None) -> None:
         """Ask the coach to phrase this call. Falls back to `fallback`."""
         if not self.on or self.requests >= MAX_REQUESTS_PER_SESSION:
             if fallback:
-                self.calls.say(fallback, priority, key=key, expires_s=expires_s)
+                self.calls.say(fallback, priority, key=key, expires_s=expires_s, valid=valid)
             return
-        req = Request(kind, facts, fallback, priority, key, expires_s, list(must_say or []))
+        req = Request(kind, facts, fallback, priority, key, expires_s, list(must_say or []),
+                      valid)
         if self.threaded:
             self._q.put(req)
         else:
@@ -266,7 +295,7 @@ class Coach:
                     self.log(f"[coach] chose to stay quiet ({time.monotonic() - t0:.1f} s)")
                     self._failures_in_a_row = 0
                     return
-                reply = out.get("text", "").strip()
+                reply = neutral_pronouns(out.get("text", "").strip())
                 bad = unsupported(reply, source) if reply else ["an empty reply"]
                 if not bad:
                     text = reply
@@ -300,8 +329,10 @@ class Coach:
         if text:
             # The call's expiry counts from when it was asked for, not answered.
             left = req.expires_s - (time.monotonic() - req.created)
-            if left > 1:
-                self.calls.say(text, req.priority, key=req.key, expires_s=left)
+            if req.valid is not None and not req.valid():
+                self.log(f"[coach] dropped, out of date by the time it was ready: {text!r}")
+            elif left > 1:
+                self.calls.say(text, req.priority, key=req.key, expires_s=left, valid=req.valid)
 
 
 def from_env(calls: CallManager, enabled: bool | None = None, **kw) -> Coach:
