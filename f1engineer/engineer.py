@@ -13,9 +13,10 @@ from __future__ import annotations
 from typing import Any
 
 from . import speech
-from .calls import P1, P2, CallManager
+from .calls import P1, P2, P3, CallManager
 from .state import SessionState
 from .damage_calls import DamageCalls
+from .lapcompare import LapAnalyst
 from .race_calls import RaceCalls
 from .rules import RulesEngine
 from .timing import body_slip_deg, traffic
@@ -71,6 +72,7 @@ class Engineer:
         self.damage = DamageCalls(state, calls)
         self.rules = RulesEngine(state, calls)
         self.race = RaceCalls(state, calls)
+        self.analyst = LapAnalyst(state, calls, self.rules)
         self.timing.rules = self.rules
         state.subscribe(self._on_state_event)
 
@@ -92,6 +94,7 @@ class Engineer:
         elif kind == "lap_complete":
             self._lap_complete(payload["lap"])
             self.rules.lap_complete(payload["lap"].lap_num)
+            self._lap_coaching(payload["lap"])
         elif kind == "button":
             self._button(payload["button_status"])
         elif kind == "event":
@@ -158,6 +161,15 @@ class Engineer:
                 sec = "second" if gap == 1 else "seconds"
                 self.calls.say(f"Car coming, {gap} {sec}. Stay off the racing line.", P1,
                                key="rejoin", cooldown_s=REJOIN_WATCH_S)
+
+    def _lap_coaching(self, lap) -> None:
+        """Where the lap was won or lost against your reference, and why."""
+        facts = self.analyst.analyse(lap)
+        if not facts or self.calls.mode == "qualifying":
+            return
+        line = self.analyst.fallback_line(facts)
+        if line:
+            self.calls.say(line, P3, key="lap_coach", expires_s=40)
 
     def _spin_cause(self) -> str:
         """What started it: wheelspin or a lock-up just before the car went."""
