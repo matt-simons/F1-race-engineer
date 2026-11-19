@@ -16,6 +16,7 @@ from . import speech
 from .calls import P1, P2, CallManager
 from .state import SessionState
 from .damage_calls import DamageCalls
+from .rules import RulesEngine
 from .timing import body_slip_deg, traffic
 from .timing_calls import TimingCalls
 
@@ -69,6 +70,8 @@ class Engineer:
         self._track_limit_warnings = 0
         self.timing = TimingCalls(state, calls)
         self.damage = DamageCalls(state, calls)
+        self.rules = RulesEngine(state, calls)
+        self.timing.rules = self.rules
         state.subscribe(self._on_state_event)
 
     # -- hooks from the state --------------------------------------------
@@ -85,8 +88,10 @@ class Engineer:
             self._track_limit_warnings = 0
             self.timing.reset()
             self.damage.reset()
+            self.rules.reset()
         elif kind == "lap_complete":
             self._lap_complete(payload["lap"])
+            self.rules.lap_complete(payload["lap"].lap_num)
         elif kind == "button":
             self._button(payload["button_status"])
         elif kind == "event":
@@ -122,6 +127,7 @@ class Engineer:
             self._check_spin()
         self.timing.update()
         self.damage.update()
+        self.rules.update()
 
     def _check_spin(self) -> None:
         s = self.state
@@ -141,8 +147,9 @@ class Engineer:
             # Talk once it's over, not mid-spin.
             self._spinning = False
             lost = self.calls.mode == "qualifying" and lap["driver_status"] == 1
-            self.calls.say("You OK? That lap's gone. Careful rejoining." if lost
-                           else "You OK? Careful rejoining.", P1, key="spin")
+            cause = self._spin_cause()
+            self.calls.say("You OK? " + cause + ("That lap's gone. " if lost else "")
+                           + "Careful rejoining.", P1, key="spin")
         if now - self._spin_at < REJOIN_WATCH_S and not self._spinning:
             _, behind = traffic(s, max_s=REJOIN_GAP_S)
             if behind:
@@ -150,6 +157,17 @@ class Engineer:
                 sec = "second" if gap == 1 else "seconds"
                 self.calls.say(f"Car coming, {gap} {sec}. Stay off the racing line.", P1,
                                key="rejoin", cooldown_s=REJOIN_WATCH_S)
+
+    def _spin_cause(self) -> str:
+        """What started it: wheelspin or a lock-up just before the car went."""
+        before = self.rules.recent(self._spin_at - 2.0, self._spin_at + 0.3)
+        if not before:
+            return ""
+        first = before[0]
+        where = first.corner
+        if first.kind == "wheelspin":
+            return f"Lost the rear on the throttle{' out of ' + where if where else ''}. "
+        return f"Locked up{' into ' + where if where else ''} and lost it. "
 
     # -- individual calls ------------------------------------------------
     def _radio_check(self) -> None:

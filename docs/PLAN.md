@@ -61,7 +61,7 @@ Haiku never sees raw 60 Hz data. The app turns each lap into a small JSON summar
 
 **ABS off: lock-ups are the top coaching priority.** Detected per wheel from slip ratio at 60 Hz, logged per corner and wheel with trigger pressure. Repeats at the same corner become a P1 call; the safe brake pressure there is learned from your clean laps.
 
-**Partial traction control:** flag **TC cutting power** (rear slip rising, high throttle, acceleration short of your best lap there). Fix: smoother throttle or short-shifting. Stretch goal: say which corners you're ready to take with TC off.
+**Partial traction control:** flag **TC cutting power** (rear slip rising, high throttle, acceleration short of your best lap there). *M3 calls this wheelspin: rear slip over 0.2 for 0.1 s gets through even with TC on (real: 1 s of it out of Bahrain Turn 8). Telling TC cutting power apart from plain wheelspin needs the M4 reference lap (acceleration vs your best at that spot).* Fix: smoother throttle or short-shifting. Stretch goal: say which corners you're ready to take with TC off.
 
 **Pad-specific coaching:** trigger advice about how fast you squeeze and release; steering advice about when you turn in and how long you hold lock. Later: suggest controller settings (trigger saturation, steering linearity).
 
@@ -90,8 +90,8 @@ Python, stdlib for M1; later NumPy, SQLite, Anthropic SDK, Piper, sounddevice.
 |---|---|---|
 | M1 | Telemetry in: decode, live readout, record/replay, CSV export | ✅ Done |
 | M2 | Voice out + call queue + quiet zones + controller push-to-talk | ✅ Done |
-| M3 | Rules engine: lock-ups, TC intervention, temps, wear, fuel, ERS | Next |
-| M4 | Corner model + reference lap | |
+| M3 | Rules engine: lock-ups, wheelspin, temps, wear, fuel, ERS | ✅ Done (race rules not yet checked on a recorded race) |
+| M4 | Corner model + reference lap | Next (corner maps already in, from Pits n' Giggles) |
 | M5 | Haiku coach | |
 | M6 | Race strategy | |
 | M7 | Review dashboard (optional) | |

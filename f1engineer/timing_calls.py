@@ -53,6 +53,7 @@ class TimingCalls:
         self.sheet = Timesheet(state)
         self.delta = LiveDelta(state)
         self.delta.excluded = calls.lost_laps  # spun or aborted laps aren't a fair reference
+        self.rules = None  # the engineer's RulesEngine: lock-ups etc. for the debrief
         self.reset()
 
     def reset(self) -> None:
@@ -67,6 +68,7 @@ class TimingCalls:
         self._last_rival_call = -1e9
         self._next_sheet_check = 0.0
         self._lift_since: float | None = None
+        self._run_laps: set[int] = set()  # push laps since leaving the garage
         # Time lost per corner on the current push lap: lap -> {corner: seconds}
         self._corner_loss: dict[int, dict[str, float]] = {}
         self._corner_now: tuple[int, str, float] | None = None  # (lap, corner, delta at entry)
@@ -138,6 +140,8 @@ class TimingCalls:
         prev, self._status = self._status, status
         if prev is not None and status != prev:
             self._status_change(prev, status)
+        if status == DRIVER_FLYING:
+            self._run_laps.add(s.lap["current_lap_num"])
         if self.mode == "qualifying":
             self._check_lost_lap()
             self._check_flag()
@@ -172,6 +176,7 @@ class TimingCalls:
                                key="garage", expires_s=60)
         elif status == DRIVER_OUT_LAP:
             self._prep_called_at = None
+            self._run_laps = set()
 
     # -- qualifying: a push lap that's gone opens the radio ------------------
     def _check_lost_lap(self) -> None:
@@ -363,7 +368,15 @@ class TimingCalls:
                            key="timesheet", expires_s=90)
 
     def debrief(self) -> str | None:
-        """Position, then where the time is: fastest sectors and biggest loss."""
+        """Position, then where the time is: fastest sectors and biggest loss,
+        then lock-ups and wheelspin on this run's push laps."""
+        text = self._timesheet_debrief()
+        mistakes = self.rules.summary(self.rules.on_laps(self._run_laps)) if self.rules else ""
+        if text and mistakes:
+            return f"{text} {mistakes}"
+        return text or (mistakes or None)
+
+    def _timesheet_debrief(self) -> str | None:
         if not self.sheet.has_rivals():
             return None
         entries = self.sheet.entries()

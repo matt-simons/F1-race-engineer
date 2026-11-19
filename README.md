@@ -2,7 +2,13 @@
 
 A race engineer for F1 23 that reads the game's live telemetry and coaches you over voice: tyre and brake temperatures, wear, lock-ups, traction, braking points, turn-in and race strategy. Urgent calls come from fast local rules; deeper coaching comes from Claude Haiku; speech is a free local voice (Piper).
 
-**Status: Milestones 1–2 done.** It reads the game's telemetry, records sessions, and the engineer talks: radio check, lap times against your best, track-limit deletions, position changes, safety car and flags, penalties, and answers to your controller buttons. It only talks on straights, never in braking zones. Coaching (lock-ups, temps, wear) comes next. The full plan is in [`docs/PLAN.md`](docs/PLAN.md).
+**Status: Milestones 1–3 done.** It reads the game's telemetry, records sessions, and the engineer talks:
+- **Basics:** radio check, lap times and timesheet position, track limits, flags, penalties, and answers to your controller buttons.
+- **Qualifying:** debriefs, out-lap prep and traffic.
+- **Incidents:** spins, contact, damage and punctures.
+- **Coaching:** lock-ups, wheelspin and tyre temperatures, plus race checks on wear, fuel and battery.
+
+It only talks on straights, never in braking zones. Corner-by-corner comparison with your best lap comes next. The full plan is in [`docs/PLAN.md`](docs/PLAN.md).
 
 ## Requirements
 - **Linux (Bazzite, Fedora, SteamOS…)** with F1 23 running through Steam/Proton, or Windows
@@ -88,7 +94,7 @@ python -m f1engineer.simulate
 |---|---|---|
 | P1 urgent | Safety car, red flag, penalty, button answers | Straight away, cuts off anything less urgent |
 | P2 info | Lap time, position, track limits, DRS | On a straight with time to finish before the next braking zone |
-| P3 coaching | (coming in milestone 3) | Same as P2, plus a per-lap limit |
+| P3 coaching | Lock-ups, wheelspin, tyre temps | Same as P2, plus a per-lap limit. Never in qualifying: the in-lap debrief lists them |
 
 The next braking zone comes from your best valid lap (or your last lap until you've set one). When you're clearly cruising (well off your best lap's pace, off the brake, wheel straight), that counts as a quiet moment too, so calls still get through on cool-down and in-laps.
 
@@ -137,6 +143,28 @@ The approach follows [Crew Chief](https://gitlab.com/mr_belowski/CrewChiefV4)'s 
 
 A damage call that's no longer true when its turn comes (repaired meanwhile) is dropped. In qualifying, 10% or more wing or floor damage, a big hit or a puncture ends the push lap. These thresholds are first guesses: no real impact or puncture has been recorded yet.
 
+### Coaching: lock-ups, wheelspin, temperatures
+| What | Example |
+|---|---|
+| Lock-up | "Locked the front left into Turn 3." |
+| Big lock-up, or the same corner again | "Big lock-up, both fronts, into Turn 3. That's twice at Turn 3. Ease the first squeeze on the brake." |
+| Wheelspin | "Wheelspin out of Turn 8. Squeeze the throttle.", and when it repeats in a low gear, "Short-shift." |
+| What caused a spin | "You OK? Lost the rear on the throttle out of Turn 11. That lap's gone." |
+| Qualifying in-lap debrief | "…Lock-ups into Turns 1 and 10. Wheelspin out of Turn 8." |
+| Tyre carcass over 112 °C or under 85 °C (10 s average) | "Rears overheating, 114 degrees. Manage the traction out of the slow corners." |
+| Cold brakes behind the safety car | "Brakes are cold, 300 degrees. Keep some heat in them." |
+| Race: wear at 40 / 60 / 75% | "Tyres 40 percent worn, about 2.1 a lap. Front right's the worst." |
+| Race: fuel short | "Fuel's minus 0.6 laps. Lift and coast into the big stops." (at most every 3 laps) |
+| Race: battery under 10% | "Battery's low, 8 percent. Harvest for a lap." |
+
+Thresholds come from your recorded sessions:
+- **Lock-ups:** normal hard braking keeps wheel slip around −0.03. A lock-up is slip below −0.3 for 0.1 s, or below −0.5 for 0.05 s. ABS blips (−0.2 to −0.48, very short) don't count.
+- **Wheelspin:** rear slip above +0.2 for 0.1 s on the throttle.
+- **Spins:** lock-ups and wheelspin while the car is more than 30° sideways are part of a spin. They explain the spin rather than getting their own coaching call.
+- **Time trial:** tyre temps (fixed at 100 °C), wear, fuel and battery aren't simulated, so those rules are off there.
+- **Brakes:** brakes peak at about 1050 °C in normal driving, so there's no "hot brakes" call.
+- **Race checks:** the race rules haven't been checked against a recorded race yet.
+
 ### Corners
 Calls name the corner where it matters, e.g. "That lap's gone, a second down in Turn 2", meaning the corner where the most time went, not where the delta happened to cross a second. Corner maps for 28 tracks come from [Pits n' Giggles](https://github.com/ashwin-nat/pits-n-giggles) (MIT License, see `f1engineer/tracks/NOTICE`).
 
@@ -167,6 +195,7 @@ python -m unittest discover -s tests -t .
 | `f1engineer/timing.py` | Timesheet, live delta to your best lap, traffic around you |
 | `f1engineer/timing_calls.py` | Timing and session calls: debriefs, out-lap prep, time left, lost push laps |
 | `f1engineer/damage_calls.py` | Impacts and damage: collisions, big hits, punctures, what broke, what to do |
+| `f1engineer/rules.py` | Rules engine: lock-ups, wheelspin, tyre and brake temps, race wear, fuel and battery |
 | `f1engineer/corners.py` | Corner names by lap distance (maps in `f1engineer/tracks/`) |
 | `scripts/replay_calls.py` | Print every call the engineer would make over a recording |
 | `f1engineer/speech.py` | Radio-style numbers ("1 29.4", "four tenths") |
@@ -177,7 +206,7 @@ python -m unittest discover -s tests -t .
 ## Roadmap
 1. ~~Telemetry in~~ ✅
 2. ~~Voice out + call queue + quiet zones + controller buttons~~ ✅
-3. Rules engine: lock-ups, TC intervention, temps, wear, fuel, ERS
+3. ~~Rules engine: lock-ups, wheelspin, temps, wear, fuel, ERS~~ ✅
 4. Corner model + reference lap
 5. Haiku coach
 6. Race strategy

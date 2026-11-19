@@ -56,3 +56,29 @@ def sector_boundaries(track_id: int) -> tuple[float, float] | None:
     if not track or "sectors" not in track:
         return None
     return track["sectors"]["s1"], track["sectors"]["s2"]
+
+
+def _corner_segments(track_id: int) -> list[dict[str, Any]]:
+    track = _maps().get(track_id)
+    if track is None:
+        return []
+    return [s for s in track["segments"] if s["type"] in ("corner", "complex_corner")]
+
+
+def corner_into(track_id: int, lap_distance: float, look_ahead_m: float = 250) -> str | None:
+    """The corner you're braking for: the one you're in, or the next one
+    within look_ahead_m. 'Turn 3'."""
+    for seg in _corner_segments(track_id):
+        if seg["start_m"] - look_ahead_m <= lap_distance < seg["end_m"]:
+            return _turns(seg)
+    return None
+
+
+def corner_out_of(track_id: int, lap_distance: float, look_back_m: float = 250) -> str | None:
+    """The corner you're accelerating out of: the one you're in, or the last
+    one within look_back_m. 'Turn 8'."""
+    best = None
+    for seg in _corner_segments(track_id):
+        if seg["start_m"] <= lap_distance < seg["end_m"] + look_back_m:
+            best = _turns(seg)  # segments are in order; keep the latest match
+    return best
