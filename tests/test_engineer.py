@@ -234,6 +234,7 @@ class TestEngineer(unittest.TestCase):
         state, calls, eng = self.run_session()
         spoken = [c.text for _, c in calls.history]
         self.assertTrue(spoken[0].startswith("Radio check. Silverstone, practice one. "
+                                             "60 minutes left. "
                                              "Traction control medium, ABS off."), spoken)
         lap_calls = [c.text for _, c in calls.history if c.key == "lap_time"]
         self.assertEqual(len(lap_calls), 3, spoken)
@@ -306,9 +307,21 @@ class TestEngineer(unittest.TestCase):
                             clock=lambda: 0.0, log=logged.append, threaded=False)
         Engineer(state, calls)
         h = S.header(P.PACKET_EVENT, 0, 0)
+        state.feed(S.button(h, 0x00100000))  # no session yet: menus
+        self.assertEqual(logged, ["[button] UDP_ACTION_1: ignored, in the menus"])
+        logged.clear()
+        state.feed(S.session(S.header(P.PACKET_SESSION, 0, 0)))
+        clock = [10.0]
+        calls.clock = lambda: clock[0]
+        state.feed(S.button(h, 0))
         state.feed(S.button(h, 0x00100000))
         state.feed(S.button(h, 0))
         state.feed(S.button(h, 0x00200000))
+        # Menu scrolling with a button bound to a UDP action: a burst of presses
+        for _ in range(5):
+            state.feed(S.button(h, 0))
+            state.feed(S.button(h, 0x00200000))
+        self.assertEqual(logged.count("[button] UDP_ACTION_2: status update"), 1)
         self.assertIn("[button] UDP_ACTION_1: repeat last call", logged)
         self.assertIn("[button] UDP_ACTION_2: status update", logged)
 

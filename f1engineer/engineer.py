@@ -1,9 +1,11 @@
 """The race engineer: watches the session and queues calls.
 
-Milestone 2 covers the basics a real engineer says every session: radio
-check, lap times against your best, track-limit deletions, position changes,
-flags, penalties, and answers to the controller buttons. The rules engine
-(lock-ups, temps, wear) and Haiku coaching plug in here later.
+Covers the basics a real engineer says every session: radio check, lap times
+against your best, track-limit deletions, position changes, flags, penalties,
+and answers to the controller buttons. Timing and session calls (timesheet,
+debriefs, out-lap prep, time left) live in timing_calls.py. The rules engine
+(lock-ups, temps, wear) and Haiku coaching plug in here later. Impacts and damage live in
+damage_calls.py.
 """
 
 from __future__ import annotations
@@ -13,6 +15,9 @@ from typing import Any
 from . import speech
 from .calls import P1, P2, CallManager
 from .state import SessionState
+from .damage_calls import DamageCalls
+from .timing import body_slip_deg, traffic
+from .timing_calls import TimingCalls
 
 # Phrases rendered at start-up so they play with no delay.
 PRERENDER = [
@@ -26,6 +31,17 @@ PRERENDER = [
 ]
 
 ASSISTS_SETTLE_S = 5.0
+# Holding a button, or scrolling a menu with a button that's also bound to a
+# UDP action, sends a burst of presses. Only the first one counts.
+BUTTON_DEBOUNCE_S = 1.0
+SPIN_DEG = 60.0           # body slip past this at speed = spun (normal driving < 20)
+SPIN_SETTLED_DEG = 30.0   # ...and it's over once back under this, or stopped
+REJOIN_WATCH_S = 15.0     # after a spin, warn about cars coming for this long
+REJOIN_GAP_S = 3.5
+
+# Infringement types that are track limits (corner cutting / running wide).
+TRACK_LIMIT_INFRINGEMENTS = {7, 25, 26, 27, 28, 29}
+ORDINALS = {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth"}
 
 PENALTY_TYPES = {0: "Drive-through penalty.", 1: "Stop-go penalty.", 2: "Grid penalty.",
                  5: "That's a warning.", 6: "We've been disqualified.",
@@ -47,6 +63,12 @@ class Engineer:
         self._invalid_called_lap: int | None = None
         self._position: int | None = None
         self._position_pending: tuple[int, float] | None = None
+        self._last_press: dict[str, float] = {}
+        self._spinning = False
+        self._spin_at = -1e9
+        self._track_limit_warnings = 0
+        self.timing = TimingCalls(state, calls)
+        self.damage = DamageCalls(state, calls)
         state.subscribe(self._on_state_event)
 
     # -- hooks from the state --------------------------------------------
@@ -58,6 +80,11 @@ class Engineer:
             self._position = None
             self._invalid_called_lap = None
             self._buttons_held = 0
+            self._spinning = False
+            self._spin_at = -1e9
+            self._track_limit_warnings = 0
+            self.timing.reset()
+            self.damage.reset()
         elif kind == "lap_complete":
             self._lap_complete(payload["lap"])
         elif kind == "button":
@@ -92,6 +119,37 @@ class Engineer:
                 self.calls.say("Track limits, that lap's deleted.", P2, key="invalid")
             if self.calls.mode == "race":
                 self._track_position(lap["car_position"])
+            self._check_spin()
+        self.timing.update()
+        self.damage.update()
+
+    def _check_spin(self) -> None:
+        s = self.state
+        lap, t = s.lap, s.telemetry
+        if not t or lap["driver_status"] == 0 or lap["pit_status"] != 0:
+            return
+        now = self.calls.clock()
+        slip = body_slip_deg(s)
+        if not self._spinning:
+            if slip is not None and slip > SPIN_DEG and t["speed_kph"] > 30 \
+                    and now - self._spin_at > REJOIN_WATCH_S:
+                self._spinning = True
+                self._spin_at = now
+                if lap["driver_status"] == 1:
+                    self.calls.lost_laps.add(lap["current_lap_num"])
+        elif slip is None or slip < SPIN_SETTLED_DEG:
+            # Talk once it's over, not mid-spin.
+            self._spinning = False
+            lost = self.calls.mode == "qualifying" and lap["driver_status"] == 1
+            self.calls.say("You OK? That lap's gone. Careful rejoining." if lost
+                           else "You OK? Careful rejoining.", P1, key="spin")
+        if now - self._spin_at < REJOIN_WATCH_S and not self._spinning:
+            _, behind = traffic(s, max_s=REJOIN_GAP_S)
+            if behind:
+                gap = max(1, round(behind.gap_s))
+                sec = "second" if gap == 1 else "seconds"
+                self.calls.say(f"Car coming, {gap} {sec}. Stay off the racing line.", P1,
+                               key="rejoin", cooldown_s=REJOIN_WATCH_S)
 
     # -- individual calls ------------------------------------------------
     def _radio_check(self) -> None:
@@ -100,15 +158,18 @@ class Engineer:
         session = speech.SESSION_SPOKEN.get(ss["session_type_name"], "the session")
         tc = st["traction_control_name"]
         abs_ = "on" if st["anti_lock_brakes"] else "off"
-        self.calls.say(f"Radio check. {ss['track_name']}, {session}. "
+        self.calls.say(f"Radio check. {ss['track_name']}, {session}."
+                       f"{self.timing.radio_check_extra()} "
                        f"Traction control {tc}, ABS {abs_}. Let's go.",
                        P2, key="radio_check", expires_s=120)
 
     def _lap_complete(self, lap) -> None:
         if not lap.lap_time_ms:
             return
+        # Spun or abandoned laps aren't a fair comparison ("12 seconds quicker").
+        lost = self.calls.lost_laps
         others = [l for l in self.state.laps.values()
-                  if l is not lap and l.lap_time_ms and not l.invalid]
+                  if l is not lap and l.lap_time_ms and not l.invalid and l.lap_num not in lost]
         prev_best = min((l.lap_time_ms for l in others), default=None)
         t = speech.lap_time(lap.lap_time_ms)
         mode = self.calls.mode
@@ -122,9 +183,14 @@ class Engineer:
             text = f"{t}. Plus {speech.delta((lap.lap_time_ms - prev_best) / 1000)} to your best."
         if mode == "race" and self.state.lap:
             text += f" {speech.position(self.state.lap['car_position'])}."
-        # In qualifying, hold the lap time until the push lap is over.
-        expires = 150 if mode == "qualifying" else 30
-        self.calls.say(text, P2, key="lap_time", expires_s=expires)
+        else:
+            text += self.timing.lap_time_suffix(lap.lap_time_ms, lap.invalid,
+                                                lost=lap.lap_num in lost)
+        # In qualifying the lap time may go out on the straight after the line,
+        # even if you're straight into another push lap; the debrief covers it
+        # if it doesn't find a gap in time.
+        self.calls.say(text, P2, key="lap_time", expires_s=20 if mode == "qualifying" else 30,
+                       push_ok=mode == "qualifying")
 
     def _track_position(self, pos: int) -> None:
         now = self.calls.clock()
@@ -153,12 +219,17 @@ class Engineer:
             self.calls.say("Green flag, green flag. Back to racing.", P1, key="sc")
 
     def _event(self, e: dict[str, Any]) -> None:
+        self.damage.on_event(e)
         code = e["code"]
         me = self.state.player_idx
         if code == "PENA" and e.get("vehicle_idx") == me:
             ptype = e.get("penalty_type")
             if ptype == 4 and e.get("time_s"):
                 text = f"{e['time_s']} second penalty."
+            elif ptype == 5 and e.get("infringement_type") in TRACK_LIMIT_INFRINGEMENTS:
+                self._track_limit_warnings += 1
+                n = self._track_limit_warnings
+                text = f"That's your {ORDINALS.get(n, f'number {n}')} track limits warning."
             else:
                 text = PENALTY_TYPES.get(ptype)
             if text:
@@ -178,6 +249,18 @@ class Engineer:
         pressed = mask & ~self._buttons_held  # only react to new presses
         self._buttons_held = mask
         names = {BUTTONS[b] for b in BUTTONS if pressed & b}
+        now = self.calls.clock()
+        # No session yet means menus; paused means the pause menu.
+        paused = not self.state.session or bool(self.state.session.get("game_paused"))
+        for action in (self.repeat_button, self.status_button):
+            if action in names:
+                last = self._last_press.get(action, -1e9)
+                self._last_press[action] = now
+                if now - last < BUTTON_DEBOUNCE_S:
+                    names.discard(action)  # part of a burst: already handled or logged
+                elif paused:
+                    self.calls.log(f"[button] {action}: ignored, in the menus")
+                    names.discard(action)
         if self.repeat_button in names:
             self.calls.log(f"[button] {self.repeat_button}: repeat last call")
             self.calls.repeat_last()
@@ -196,13 +279,16 @@ class Engineer:
                 if pos > 1 and s.lap["delta_to_car_in_front_ms"]:
                     parts.append(f"Gap ahead {speech.gap(s.lap['delta_to_car_in_front_ms'])}.")
             else:
+                parts.extend(self.timing.status_extra()[:1] if self.timing.sheet.has_rivals()
+                             and self.timing.sheet.mine() else [])
                 best = s.best_lap()
                 if best:
                     parts.append(f"Best {speech.lap_time(best.lap_time_ms)}.")
         if s.status:
             st = s.status
             compound = speech.COMPOUND_SPOKEN.get(st["tyre_compound_name"], "tyres")
-            tyre = f"{compound[0].upper()}{compound[1:]}, {st['tyres_age_laps']} laps"
+            age = st["tyres_age_laps"]
+            tyre = f"{compound[0].upper()}{compound[1:]}, {age} lap{'' if age == 1 else 's'}"
             if s.damage:
                 wear = sum(s.damage["tyres_wear"]) / 4
                 tyre += f", {wear:.0f} percent worn"
@@ -211,4 +297,6 @@ class Engineer:
                 fuel = st["fuel_remaining_laps"]
                 parts.append(f"Fuel {'plus' if fuel >= 0 else 'minus'} {abs(fuel):.1f} laps.")
             parts.append(f"Battery {st['ers_store_energy'] / 4e6 * 100:.0f} percent.")
+        if mode != "race":
+            parts.extend(p for p in self.timing.status_extra() if p.endswith("left."))
         return " ".join(parts) or "No data yet."

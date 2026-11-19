@@ -60,6 +60,7 @@ class SessionState:
         self.motion: dict[str, Any] | None = None        # player
         self.motion_ex: dict[str, Any] | None = None     # player
         self.history: dict[str, Any] | None = None       # player
+        self.histories: dict[int, dict[str, Any]] = {}   # every car, for the timesheet
         self.last_event: dict[str, Any] | None = None
         self.session_time: float = 0.0
         self.laps: dict[int, LapTrace] = {}
@@ -116,6 +117,7 @@ class SessionState:
         elif pid == P.PACKET_MOTION_EX:
             self.motion_ex = body
         elif pid == P.PACKET_SESSION_HISTORY:
+            self.histories[body["car_idx"]] = body
             if body["car_idx"] == i:
                 self.history = body
                 self._apply_history()
@@ -166,9 +168,17 @@ class SessionState:
             return
         lap_num = self.lap["current_lap_num"]
         dist = self.lap["lap_distance"]
-        if dist < 0:  # before the line on an out lap
-            return
+        if dist < 0 or self.lap["driver_status"] == 0:
+            return  # before the line on an out-lap, or sitting in the garage
         trace = self.laps.setdefault(lap_num, LapTrace(lap_num))
+        if trace.samples and dist < trace.samples[-1].lap_distance - 500:
+            # Distance jumped backwards on the same lap number. Starting a push
+            # lap (e.g. after going back to the garage): the lap starts here.
+            # Otherwise it's the pit lane resetting the distance on an in-lap:
+            # keep the lap we have.
+            if self.lap["driver_status"] != 1:
+                return
+            trace.samples.clear()
         t = self.telemetry
         m, mx = self.motion, self.motion_ex
         trace.samples.append(TraceSample(

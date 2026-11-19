@@ -352,6 +352,8 @@ def _decode_event(data: bytes) -> dict[str, Any]:
         out.update(button_status=mask, buttons=buttons_from_mask(mask))
     elif code == "OVTK":
         out.update(overtaking_vehicle_idx=d[0], overtaken_vehicle_idx=d[1])
+    elif code == "COLL":  # F1 23: collision between two cars
+        out.update(vehicle1_idx=d[0], vehicle2_idx=d[1])
     # SSTA, SEND, DRSE, DRSD, CHQF, LGOT, RDFL carry no extra data.
     return out
 

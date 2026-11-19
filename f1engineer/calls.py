@@ -54,6 +54,11 @@ class Call:
     duration: float = 0.0
     ready: bool = False
     seq: int = 0
+    push_ok: bool = False  # may play on a qualifying push lap (e.g. lap time on the straight)
+    requeued: bool = False  # cut off once and put back in the queue
+    # Checked just before playing; a call that's no longer true is dropped
+    # (e.g. damage that's been repaired while the call waited).
+    valid: Callable[[], bool] | None = None
 
     def expired(self, now: float) -> bool:
         limit = self.expires_s if self.expires_s is not None else DEFAULT_EXPIRY[self.priority]
@@ -183,6 +188,7 @@ class CallManager:
         self.current: Call | None = None
         self.speaking_until = 0.0
         self.p3_count: dict[int, int] = {}
+        self.lost_laps: set[int] = set()  # push laps that are gone, so the radio can open
         self.history: list[tuple[float, Call]] = []
         self._seq = 0
         self._lock = threading.RLock()
@@ -199,7 +205,8 @@ class CallManager:
         return (self.state.session or {}).get("session_category", "practice")
 
     def say(self, text: str, priority: int = P2, key: str | None = None,
-            expires_s: float | None = None, cooldown_s: float = 0.0) -> Call | None:
+            expires_s: float | None = None, cooldown_s: float = 0.0,
+            push_ok: bool = False, valid: Callable[[], bool] | None = None) -> Call | None:
         now = self.clock()
         with self._lock:
             if key and cooldown_s and now - self.last_spoken.get(key, -1e9) < cooldown_s:
@@ -207,13 +214,25 @@ class CallManager:
             if key:
                 self.queue = [c for c in self.queue if c.key != key]
             self._seq += 1
-            call = Call(text, priority, key, expires_s, cooldown_s, created=now, seq=self._seq)
+            call = Call(text, priority, key, expires_s, cooldown_s, created=now, seq=self._seq,
+                        push_ok=push_ok, valid=valid)
             self.queue.append(call)
         if self._threaded:
             self._render_q.put(call)
         else:
             self._render(call)
         return call
+
+    def cancel(self, key: str) -> None:
+        """Drop queued calls with this key (e.g. they've gone out of date)."""
+        with self._lock:
+            self.queue = [c for c in self.queue if c.key != key]
+
+    def on_push_lap(self) -> bool:
+        """On a flying lap that's still alive (not deleted or given up)."""
+        lap = self.state.lap
+        return bool(lap) and lap["driver_status"] == 1 \
+            and lap["current_lap_num"] not in self.lost_laps
 
     def repeat_last(self) -> None:
         if self.last_call:
@@ -259,7 +278,7 @@ class CallManager:
             return True
         mode = self.mode
         lap = self.state.lap
-        if mode == "qualifying" and lap and lap["driver_status"] == 1:
+        if mode == "qualifying" and self.on_push_lap() and not call.push_ok:
             return False  # nothing but urgent calls on a push lap
         if call.priority == P3:
             lap_num = lap["current_lap_num"] if lap else 0
@@ -273,6 +292,10 @@ class CallManager:
         self.quiet.observe(now)
         with self._lock:
             self.queue = [c for c in self.queue if not c.expired(now)]
+            stale = [c for c in self.queue if c.ready and c.valid and not c.valid()]
+            for c in stale:
+                self.queue.remove(c)
+                self.log(f"[engineer] (dropped, no longer true) {c.text}")
             ready = sorted((c for c in self.queue if c.ready), key=lambda c: (c.priority, c.seq))
             if now < self.speaking_until:
                 cur = self.current
@@ -280,6 +303,12 @@ class CallManager:
                 if urgent and cur and cur.priority > P1:
                     self.player.stop()
                     self.log(f"[engineer] (cut off) {cur.text}")
+                    played = now - (self.speaking_until - cur.duration - 0.25)
+                    if not cur.requeued and played < 0.85 * cur.duration:
+                        # Say it again once the urgent call is done.
+                        cur.requeued = True
+                        cur.created = now
+                        self.queue.append(cur)
                     return self._play(urgent, now)
                 return None
             for c in ready:

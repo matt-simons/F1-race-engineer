@@ -90,10 +90,63 @@ python -m f1engineer.simulate
 | P2 info | Lap time, position, track limits, DRS | On a straight with time to finish before the next braking zone |
 | P3 coaching | (coming in milestone 3) | Same as P2, plus a per-lap limit |
 
-The next braking zone comes from your best valid lap (or your last lap until you've set one). Modes come from the session type:
+The next braking zone comes from your best valid lap (or your last lap until you've set one). When you're clearly cruising (well off your best lap's pace, off the brake, wheel straight), that counts as a quiet moment too, so calls still get through on cool-down and in-laps.
+
+Modes come from the session type:
 - **Practice:** everything, up to 3 coaching calls a lap.
-- **Qualifying:** silent on a push lap except urgent calls; lap time held until the in-lap.
+- **Qualifying:** silent on a push lap except urgent calls. The lap time and your provisional position go out on the straight after the line. If the lap is deleted or you drop more than a second down on your best, the engineer calls it ("That lap's gone, cool the tyres") and the radio opens again.
 - **Race:** position changes, DRS, fastest lap, chequered flag; 1 coaching call a lap.
+
+### Timing and session calls (practice and qualifying)
+| When | Example |
+|---|---|
+| Radio check | "Radio check. Bahrain, qualifying. 17 minutes left…" |
+| Out-lap, last sector | "Tyres nearly there, 90 degrees. Car ahead 4 seconds, on an out-lap. Back off, make a gap before the line." |
+| Car on a push lap closing on your out-/in-lap | "Car behind on a push lap, 2 seconds. Let it through." (urgent) |
+| Lap complete | "Lap time 1 35.0. P2 provisionally, eight tenths off." |
+| Rival improves past you | "Russell goes P2. You're P6, eight tenths off." (at most every 30 s) |
+| In-lap debrief | "P6, eight tenths off Sainz. Fastest sector one of anyone. Sector two is where it's going, 1.1 seconds off Sainz." |
+| Back in the garage | "12 minutes left. Time for 2 more runs." |
+| 10, 5 and 2 minutes left | "5 minutes left in the session." |
+| Chequered flag | "Chequered flag's out. This is the last lap, make it count." |
+| Spin (any session) | "You OK? That lap's gone. Careful rejoining." then "Car coming, 2 seconds. Stay off the racing line." |
+| Track limits warning | "That's your second track limits warning." |
+
+A push lap counts as gone when it's deleted, when you spin (the car's body slip angle goes past 60°), or when you're more than a second down on your best lap. On your first push lap, with no lap of your own yet, the check is more than 3 s down on the leader's sector times. If you lift where your best lap was flat out, that's taken as you abandoning the lap, and nothing is said. Spun or abandoned laps are never used as a reference or for "personal best" comparisons. A call cut off by an urgent one is repeated afterwards, unless it had nearly finished.
+
+Tyre readiness uses the carcass (inner) temperature: in F1 23 it's about 70 °C out of the garage and about 100 °C on a push lap. Surface temperatures swing too much from corner to corner to be useful here.
+
+### Impacts and damage (every session)
+| What happened | Example |
+|---|---|
+| Contact with another car | "Contact with Russell. No damage showing." |
+| Contact plus damage | "Contact with Russell. Front wing damage, both sides, 15 percent. You'll have understeer." |
+| Big hit (car stops, or doesn't pick up speed again) | "Big hit. You OK?" (urgent, once a session) |
+| Heavy front wing damage (30%+) | "Front wing damage, left side, 34 percent. Box this lap, new nose." (urgent) |
+| Floor / diffuser / sidepod | "Floor and diffuser damage, 15 percent. You'll be down on downforce." |
+| Gearbox / engine / ERS | "Gearbox damage, 12 percent. Easy on the downshifts." (urgent) |
+| Puncture | "Puncture, front left. Box this lap." (urgent) |
+| Repaired in the pits | "New nose fitted." |
+| Engine failure | "Engine's gone. Park it safely, off the racing line." |
+
+The approach follows [Crew Chief](https://gitlab.com/mr_belowski/CrewChiefV4)'s damage reporting, adapted to what F1 23 sends:
+- **Damage** comes from the car damage packet. Changes are gathered for 3 s, so a crash is one call.
+- **Contact** comes from the game's collision event.
+- **Big hits** come from a sudden drop in speed (over 25 g between samples). They're only confirmed if the car then stops or doesn't pick up speed within 3 s, and they're cancelled if the car goes into the pits: at pit entry the game takes over and brakes the car at about 50 g. The G sensor isn't used, because it reads 30–40 g when the car is placed in the pit box.
+- **Punctures** come from tyre pressure. F1 23 keeps both tyres on an axle within 0.1 psi of each other, so one tyre 5 psi below its partner, or under 14 psi, for 2 s counts as a puncture.
+
+A damage call that's no longer true when its turn comes (repaired meanwhile) is dropped. In qualifying, 10% or more wing or floor damage, a big hit or a puncture ends the push lap. These thresholds are first guesses: no real impact or puncture has been recorded yet.
+
+### Corners
+Calls name the corner where it matters, e.g. "That lap's gone, a second down in Turn 2", meaning the corner where the most time went, not where the delta happened to cross a second. Corner maps for 28 tracks come from [Pits n' Giggles](https://github.com/ashwin-nat/pits-n-giggles) (MIT License, see `f1engineer/tracks/NOTICE`).
+
+Controller buttons are ignored in the menus and when paused, and a burst of presses (holding a button, or scrolling a menu with a button that's also bound to a UDP action) counts once. Every press is logged as `[button] …`.
+
+## Checking changes against real sessions
+```
+.venv/bin/python scripts/replay_calls.py recordings/*.f1rec
+```
+Runs the engineer over each recording on its own clock and prints every call with its time. It takes seconds and plays no audio.
 
 ## Tests
 ```
@@ -111,6 +164,11 @@ python -m unittest discover -s tests -t .
 | `f1engineer/voice.py` | Piper / espeak / Windows voice, radio effect, PipeWire or Windows playback |
 | `f1engineer/calls.py` | Call manager: priorities, quiet zones, cool-downs, budgets, modes |
 | `f1engineer/engineer.py` | What the engineer says and when (events, laps, buttons) |
+| `f1engineer/timing.py` | Timesheet, live delta to your best lap, traffic around you |
+| `f1engineer/timing_calls.py` | Timing and session calls: debriefs, out-lap prep, time left, lost push laps |
+| `f1engineer/damage_calls.py` | Impacts and damage: collisions, big hits, punctures, what broke, what to do |
+| `f1engineer/corners.py` | Corner names by lap distance (maps in `f1engineer/tracks/`) |
+| `scripts/replay_calls.py` | Print every call the engineer would make over a recording |
 | `f1engineer/speech.py` | Radio-style numbers ("1 29.4", "four tenths") |
 | `f1engineer/simulate.py` | Builds fake packets for tests and demos |
 | `engineer.sh` | Linux launcher (terminal or Steam launch option) |

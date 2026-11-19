@@ -34,6 +34,8 @@ def delta(seconds: float) -> str:
     if d < 0.05:
         return "a few hundredths"
     tenths = round(d * 10)
+    if tenths == 10:
+        return "a second"
     if tenths < 10:
         return "a tenth" if tenths == 1 else f"{_WORDS[tenths]} tenths"
     return f"{d:.1f} seconds"
