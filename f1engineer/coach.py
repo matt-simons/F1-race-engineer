@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import queue
 import threading
 import time
@@ -55,8 +56,13 @@ braked later and locked the fronts. Back to your old marker." One fix at a time.
 as "13 metres". Never write units as symbols.
 - Corner names exactly as given ("Turn 10", "Turns 14 and 15").
 - Don't repeat the wording of your recent calls; vary it naturally.
+- The draft is correct. Keep every fact in it: each lap time, gap, position, \
+"fastest lap of the race", warnings. Copy its numbers exactly as written ("1 35.0" stays \
+"1 35.0"); never round or recompute them. You may reword, reorder and add a why from \
+the facts, but don't drop or change what the draft says.
 - Use only the facts given. Never invent numbers, names, causes or advice the facts \
-don't support. If you're not sure, keep to the draft's content.
+don't support. Only mention a corner if the facts name it; you don't know where the \
+driver is on track right now.
 - Other drivers: use their names, or "the car ahead". Don't use he or she for them.
 - If there's nothing new worth saying, set say to false.
 
@@ -101,6 +107,40 @@ def _client_available() -> tuple[Any, str]:
         return None, ("no Anthropic credentials: set ANTHROPIC_API_KEY, or run "
                       "`ant auth login`")
     return client, ""
+
+
+def _spoken_times(obj) -> list[str]:
+    """'1 36.1' for every lap time in the facts (keys ending in _ms)."""
+    from .speech import lap_time
+    out = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k.endswith("_ms") and isinstance(v, int) and v > 10000:
+                out.append(lap_time(v))
+            else:
+                out += _spoken_times(v)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            out += _spoken_times(v)
+    return out
+
+
+class _Unsupported(Exception):
+    pass
+
+
+def unsupported(reply: str, source: str) -> list[str]:
+    """Corner names and decimal numbers in the reply that the facts and draft
+    don't contain: likely made up, so the call falls back to the draft."""
+    bad = []
+    for m in re.finditer(r"\bTurns? (\d+)(?:(?:,| and| to) (\d+))*", reply):
+        for num in re.findall(r"\d+", m.group(0)):
+            if not re.search(rf"\bTurns? (?:[\d, ]+(?:and |to )?)*\b{num}\b", source):
+                bad.append(f"Turn {num}")
+    for num in re.findall(r"\d+\.\d+", reply):
+        if num not in source and num.rstrip("0").rstrip(".") not in source:
+            bad.append(num)
+    return bad
 
 
 class Coach:
@@ -196,9 +236,19 @@ class Coach:
             out = json.loads(raw)
             if out.get("say") and out.get("text", "").strip():
                 text = out["text"].strip()
+                source = json.dumps(payload, default=str, ensure_ascii=False) + " " + \
+                    " ".join(_spoken_times(payload))
+                bad = unsupported(text, source)
+                if bad:
+                    self.log(f"[coach] used the draft: reply had {', '.join(bad)} not in the "
+                             f"facts: {text!r}")
+                    text = None
+                    raise _Unsupported()
             elif not out.get("say"):
                 self.log(f"[coach] chose to stay quiet ({time.monotonic() - t0:.1f} s)")
                 return
+        except _Unsupported:
+            pass  # not an API failure: the coach stays on
         except Exception as e:
             self.failures += 1
             self._failures_in_a_row += 1

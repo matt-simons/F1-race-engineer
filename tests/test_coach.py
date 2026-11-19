@@ -131,6 +131,31 @@ class TestCoach(unittest.TestCase):
         self.assertEqual(queued(calls), [])
 
 
+class TestGuard(unittest.TestCase):
+    def test_made_up_corner_or_number_uses_the_draft(self):
+        for reply in ("Great start, P11. Keep the momentum into Turn 1.",
+                      "1 34.9, a clean lap."):
+            calls, coach = rig(FakeClient({"say": True, "text": reply}))
+            coach.say("race_lap", {"lap": 3}, "1 35.0. That's the fastest lap of the race.",
+                      P2, key="lap_time")
+            self.assertEqual(queued(calls)[-1][0], "1 35.0. That's the fastest lap of the race.")
+            self.assertTrue(coach.on)  # a bad reply isn't an API failure
+
+    def test_lap_time_from_milliseconds_is_supported(self):
+        calls, coach = rig(FakeClient({"say": True, "text": "1 36.1 that lap. Sainz 1.5 ahead."}))
+        coach.say("race_lap", {"lap_time_ms": 96102}, "Sainz 1.5 ahead.", P2, key="lap_time")
+        self.assertEqual(queued(calls)[-1][0], "1 36.1 that lap. Sainz 1.5 ahead.")
+
+    def test_supported_reply_passes(self):
+        from f1engineer.coach import unsupported
+        src = json.dumps({"facts": {"where": "Turns 14 and 15", "gap": 0.45},
+                          "draft": "Turn 10 cost you four tenths. Norris 0.9 ahead."})
+        self.assertEqual(unsupported("Turn 10 again, and 14 and 15. Norris 0.9 ahead, "
+                                     "gap behind 0.45.", src), [])
+        self.assertEqual(unsupported("Turns 14 and 15 cost three tenths.", src), [])
+        self.assertEqual(unsupported("Turn 3 next. 1.2 ahead.", src), ["Turn 3", "1.2"])
+
+
 class TestEngineerUsesCoach(unittest.TestCase):
     def test_lap_coaching_facts_are_json_and_have_no_internals(self):
         from tests.test_lapcompare import lap, T10
