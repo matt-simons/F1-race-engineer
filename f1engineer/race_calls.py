@@ -29,12 +29,19 @@ from .corners import sector_boundaries
 from .state import SessionState
 
 OPENING_MIN_S = 30.0
+SECTOR_WORTH_S = 0.25   # a rival this much quicker in a sector is worth saying
+SECTOR_WORDS = ("one", "two", "three")
+ADVICE_DELAY_S = 4.0    # session histories (everyone's sector times) arrive after the line
 POSITION_GAP_S = 10.0
 FINISHED = 3  # result_status
 
 GAINED = itertools.cycle(["P{p}. Nice move.", "Up to P{p}.", "That's P{p}. Good job.",
                           "P{p} now."])
+GAINED_PAST = itertools.cycle(["P{p}, past {who}.", "Nice move on {who}. P{p}.",
+                               "Got {who}. P{p}.", "That's {who} done. P{p}."])
 LOST = itertools.cycle(["Down to P{p}.", "P{p}. Keep your head.", "Lost one, P{p}."])
+LOST_TO = itertools.cycle(["{who}'s through, P{p}.", "Lost one to {who}. P{p}.",
+                           "P{p}, {who} got by. Stay with them."])
 
 
 def _name(raw: str) -> str:
@@ -60,13 +67,15 @@ class RaceCalls:
         self._gaps_prev: dict[str, tuple[str, float]] = {}
         self._fastest_lap_pending = False
         self._finished = False
+        self._advice_due: tuple[float, dict | None, str | None] | None = None
         self.calls.opening = False
 
     def _say(self, kind: str, facts: dict, text: str, priority: int, key: str,
-             expires_s: float) -> None:
+             expires_s: float, must_say: list | None = None) -> None:
         coach = getattr(self, "coach", None)
         if coach is not None:
-            coach.say(kind, facts, text, priority, key=key, expires_s=expires_s)
+            coach.say(kind, facts, text, priority, key=key, expires_s=expires_s,
+                      must_say=must_say)
         else:
             self.calls.say(text, priority, key=key, expires_s=expires_s)
 
@@ -99,6 +108,10 @@ class RaceCalls:
             return
         if self._opening_done:
             self._track_position(lap["car_position"], now)
+        if self._advice_due and now >= self._advice_due[0]:
+            _, analysis, line = self._advice_due
+            self._advice_due = None
+            self._advice(analysis, line)
         if not self._finished and lap["result_status"] == FINISHED and self.grid:
             self._finished = True
             self._result()
@@ -158,12 +171,90 @@ class RaceCalls:
             self._said_pos = pos
             self._pending_pos = None
             self._last_pos_call = now
-            text = (next(GAINED) if gained else next(LOST)).format(p=pos)
+            # The car you passed is now just behind; the one that passed you just ahead.
+            other = self._car_at(pos + 1 if gained else pos - 1)
+            who = _name(self.state.driver_name(other)) if other is not None else None
+            if who:
+                text = (next(GAINED_PAST) if gained else next(LOST_TO)).format(p=pos, who=who)
+            else:
+                text = (next(GAINED) if gained else next(LOST)).format(p=pos)
             self.calls.say(text, P2, key="position", expires_s=15)
 
+    # -- rivals ------------------------------------------------------------------
+    def _sectors(self, idx: int, lap_num: int) -> tuple[int, int, int] | None:
+        """Sector times of one lap of one car, from its session history."""
+        h = self.state.histories.get(idx)
+        if not h or lap_num < 1 or lap_num > len(h["laps"]):
+            return None
+        l = h["laps"][lap_num - 1]
+        if l["lap_time_ms"] and l["sector1_ms"] and l["sector2_ms"] and l["sector3_ms"]:
+            return l["sector1_ms"], l["sector2_ms"], l["sector3_ms"]
+        return None
+
+    def _last_full_lap(self, idx: int) -> int | None:
+        h = self.state.histories.get(idx)
+        if not h:
+            return None
+        for n in range(len(h["laps"]), 1, -1):  # never lap 1: the standing start
+            if self._sectors(idx, n):
+                return n
+        return None
+
+    def _car_at(self, pos: int) -> int | None:
+        cars = self.state.all_laps or []
+        return next((i for i, c in enumerate(cars) if c["car_position"] == pos
+                     and c["result_status"] == 2), None)
+
+    def rivals(self) -> dict:
+        """Last lap's sectors against the cars either side: positive = they
+        were quicker. Real Montreal race: Hamilton 0.6-0.9 s quicker in
+        sector 2 every lap, level elsewhere."""
+        s = self.state
+        n = self._last_full_lap(s.player_idx)
+        if n is None or not s.lap:
+            return {}
+        mine = self._sectors(s.player_idx, n)
+        pos = s.lap["car_position"]
+        out = {}
+        for side, p in (("ahead", pos - 1), ("behind", pos + 1)):
+            idx = self._car_at(p) if p >= 1 else None
+            theirs = self._sectors(idx, n) if idx is not None else None  # same lap
+            if theirs:
+                out[side] = {"name": _name(s.driver_name(idx)), "lap": n,
+                             "they_are_quicker_by_s": [round((m - t) / 1000, 2)
+                                                       for m, t in zip(mine, theirs)]}
+        return out
+
+    def rival_line(self, rivals: dict) -> str | None:
+        """The rival sector difference worth saying, if any."""
+        ahead = rivals.get("ahead")
+        if ahead:
+            d = ahead["they_are_quicker_by_s"]
+            i = max(range(3), key=lambda k: d[k])
+            if d[i] >= SECTOR_WORTH_S:
+                rest = [d[k] for k in range(3) if k != i]
+                tail = " You're matching them elsewhere." if all(abs(x) < 0.15 for x in rest) \
+                    else ""
+                return (f"{ahead['name']}'s quicker in sector {SECTOR_WORDS[i]}, "
+                        f"{speech.delta(d[i])}.{tail}")
+        behind = rivals.get("behind")
+        lap = self.state.lap
+        cars = self.state.all_laps or []
+        if behind and lap:
+            idx = self._car_at(lap["car_position"] + 1)
+            gap = cars[idx]["delta_to_car_in_front_ms"] / 1000 if idx is not None else 9
+            d = behind["they_are_quicker_by_s"]
+            i = max(range(3), key=lambda k: d[k])
+            if gap < 1.5 and d[i] >= SECTOR_WORTH_S:
+                return (f"{behind['name']}'s quicker in sector {SECTOR_WORDS[i]}, "
+                        f"{speech.delta(d[i])}. That's where to defend.")
+        return None
+
     # -- end of a lap --------------------------------------------------------------
-    def lap_complete(self, lap) -> None:
-        """Race replacement for the plain lap-time call."""
+    def lap_complete(self, lap, analysis: dict | None = None,
+                     analysis_line: str | None = None) -> None:
+        """Race replacement for the plain lap-time call: time if it's notable,
+        gaps, and the one piece of advice that matters most this lap."""
         if not lap.lap_time_ms or self._finished:
             return
         s = self.state
@@ -183,15 +274,42 @@ class RaceCalls:
                              f"{speech.delta((best_before - lap.lap_time_ms) / 1000)} quicker.")
             else:
                 parts.append(f"{t}.")
+        fastest = self._fastest_lap_pending
         self._fastest_lap_pending = False
+        must = []
+        if fastest:
+            must.append("fastest lap of the race")
         gaps = self.gaps_text()
         if gaps:
             parts.append(gaps)
+        rivals = self.rivals()
         if parts:
-            self._say("race_lap", {"lap": lap.lap_num, "lap_time_ms": lap.lap_time_ms,
-                                   "best_before_ms": best_before,
-                                   "gaps": self._gaps_prev}, " ".join(parts), P2,
-                      key="lap_time", expires_s=30)
+            facts = {"lap": lap.lap_num, "lap_time_ms": lap.lap_time_ms,
+                     "best_before_ms": best_before, "fastest_lap_of_race": fastest,
+                     "gaps": self._gaps_prev, "sectors_vs_rivals": rivals,
+                     "laps_left": max(0, (s.session or {}).get("total_laps", 0) - lap.lap_num)}
+            # Lap comparison goes with the advice call only, so the two don't repeat.
+            self._say("race_lap", facts, " ".join(parts), P2, key="lap_time",
+                      expires_s=40, must_say=must)
+        # The advice is its own short call (one long call never finds a
+        # straight long enough before the next braking zone), decided a few
+        # seconds on, when everyone's sector times for this lap are in.
+        self._advice_due = (self.calls.clock() + ADVICE_DELAY_S, analysis, analysis_line)
+
+    def _advice(self, analysis: dict | None, analysis_line: str | None) -> None:
+        rivals = self.rivals()
+        losses = (analysis or {}).get("biggest_losses") or []
+        new_best = bool(analysis and analysis.get("new_best"))
+        if analysis_line and not new_best and losses and losses[0]["time_s"] >= 0.25:
+            advice = analysis_line  # a mistake this lap, with its cause
+        else:
+            advice = self.rival_line(rivals) or analysis_line
+        if advice:
+            facts = {"sectors_vs_rivals": rivals, "gaps": self._gaps_prev}
+            if analysis:
+                facts["this_lap_vs_your_best"] = {k: v for k, v in analysis.items()
+                                                  if not k.startswith("_")}
+            self._say("race_advice", facts, advice, P2, key="advice", expires_s=60)
 
     def gaps_text(self) -> str:
         """'Russell 1.2 ahead, you're catching, three tenths a lap. Gap behind 2.4.'"""

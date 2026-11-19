@@ -52,6 +52,7 @@ BRAKES_COLD_C = 350
 WEAR_MILESTONES = (40, 60, 75)
 FUEL_SHORT_LAPS = -0.3
 BATTERY_LOW_PCT = 10
+PATTERN_LOCKS = 3         # a wheel locking this often (across corners) is a pattern worth a call
 WHEELS = ("rear left", "rear right", "front left", "front right")  # game order RL RR FL FR
 
 
@@ -106,6 +107,8 @@ class RulesEngine:
         self._last_fuel_call_lap = -99
         self._battery_low = False
         self._wear_prev: tuple | None = None
+        self._lock_counts: dict[int, int] = {}
+        self._pattern_said: dict[int, int] = {}
 
     # -- helpers -----------------------------------------------------------------
     @property
@@ -197,13 +200,18 @@ class RulesEngine:
                 self._coach(inc)
 
     def _coach(self, inc: Incident) -> None:
-        if self.mode == "qualifying" or self.calls.opening:
-            return  # qualifying: the in-lap debrief lists these; race start: not now
         where = inc.corner
         n = 1
         if where:
             k = (inc.kind, where)
             n = self._corner_counts[k] = self._corner_counts.get(k, 0) + 1
+        pattern = self._lock_pattern(inc) if inc.kind == "lockup" else None
+        if self.mode == "qualifying" or self.calls.opening:
+            return  # qualifying: the in-lap debrief lists these; race start: not now
+        if pattern:
+            return  # said as a pattern, with advice
+        if inc.kind == "lockup" and not inc.big and n < 2:
+            return  # one small lock-up: kept for the lap debrief, not worth the radio
         if inc.kind == "lockup":
             into = f" into {where}" if where else ""
             text = f"Big lock-up, {inc.wheels_text()},{into}." if inc.big else \
@@ -222,6 +230,53 @@ class RulesEngine:
             else:
                 text += " Squeeze the throttle."
         self.calls.say(text, P3, key=f"coach_{inc.kind}", expires_s=20)
+
+    def _lock_pattern(self, inc: Incident) -> bool:
+        """Same wheel locking again and again: say it once, with what to change.
+        Real Montreal race: front right locked 6 times in 5 laps in 4 corners,
+        brake bias 63% front."""
+        said = False
+        for w in inc.wheels:
+            n = self._lock_counts[w] = self._lock_counts.get(w, 0) + 1
+            if n >= PATTERN_LOCKS and n >= self._pattern_said.get(w, 0) + PATTERN_LOCKS:
+                self._pattern_said[w] = n
+                if self.mode != "qualifying" and not self.calls.opening:
+                    self._say_pattern(w, n)
+                said = True
+        return said
+
+    def _say_pattern(self, wheel: int, n: int) -> None:
+        corners = []
+        for i in self.incidents + [x for x in self._open.values()]:
+            if i.kind == "lockup" and wheel in i.wheels and i.corner and i.corner not in corners:
+                corners.append(i.corner)
+        st = self.state.status
+        bias = st["front_brake_bias"] if st else None
+        abs_on = bool(st and st["anti_lock_brakes"])
+        front = wheel in (2, 3)
+        text = f"{WHEELS[wheel].capitalize()}'s locked {n} times now"
+        if corners:
+            text += ", " + self.summary_corners(corners[:3])
+        text += "."
+        if bias is not None and not abs_on:
+            direction = "back" if front else "forward"
+            text += f" Bias is {bias}, try a couple of clicks {direction}."
+        text += " And ease the first squeeze on the brake." if front else \
+            " And less brake as you turn in."
+        facts = {"wheel": WHEELS[wheel], "lock_ups_this_session": n, "corners": corners,
+                 "front_brake_bias_pct": bias, "abs": abs_on,
+                 "advice_basis": "more front bias locks the fronts sooner; less locks the rears"}
+        coach = getattr(self, "coach", None)
+        if coach is not None:
+            coach.say("lockup_pattern", facts, text, P2, key="lock_pattern", expires_s=45)
+        else:
+            self.calls.say(text, P2, key="lock_pattern", expires_s=45)
+
+    @staticmethod
+    def summary_corners(names: list[str]) -> str:
+        if len(names) == 1:
+            return names[0]
+        return ", ".join(names[:-1]) + " and " + names[-1]
 
     # -- temperatures ----------------------------------------------------------------
     def _tyre_temps(self, now: float) -> None:

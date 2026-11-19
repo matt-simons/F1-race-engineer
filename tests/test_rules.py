@@ -53,10 +53,12 @@ def coaching(rig):
 
 
 class TestLockups(unittest.TestCase):
-    def test_lock_up_into_turn_1(self):
+    def test_one_small_lock_up_is_kept_not_said(self):
         rig = bahrain()
         brake_zone(rig, 450, slip_fl=-0.45)
-        self.assertEqual(coaching(rig), [("Locked the front left into Turn 1.", P3)])
+        self.assertEqual(coaching(rig), [])
+        self.assertEqual([(i.kind, i.corner) for i in rig.eng.rules.incidents],
+                         [("lockup", "Turn 1")])
 
     def test_abs_blips_are_ignored(self):
         rig = bahrain()
@@ -67,7 +69,22 @@ class TestLockups(unittest.TestCase):
     def test_short_sharp_lock_up(self):
         rig = bahrain()
         brake_zone(rig, 450, slip_fl=-0.65, frames=5)  # real: -0.65 for ~0.07 s
-        self.assertEqual(coaching(rig), [("Locked the front left into Turn 1.", P3)])
+        self.assertEqual(len(rig.eng.rules.incidents), 1)
+
+    def test_same_wheel_again_and_again_is_a_pattern_with_advice(self):
+        # Real Montreal race: front right 6 times in 4 corners, bias 63% front, ABS off.
+        rig = bahrain(session_type=RACE)
+        st = bytearray(S.car_status(rig.h(P.PACKET_CAR_STATUS), abs_on=0))
+        car = list(P.CAR_STATUS.unpack_from(st, 29))
+        car[3] = 63
+        P.CAR_STATUS.pack_into(st, 29, *car)
+        rig.feed(bytes(st))
+        for start in (450, 1300, 2690):  # into Turns 1, 4 and 10
+            brake_zone(rig, start, slip_fr=-0.45)
+        said = [c.text for c in rig.calls.queue if c.key == "lock_pattern"]
+        self.assertEqual(said, ["Front right's locked 3 times now, Turn 1, Turn 4 and Turn 10. "
+                                "Bias is 63, try a couple of clicks back. "
+                                "And ease the first squeeze on the brake."])
 
     def test_big_lock_up_and_a_repeat(self):
         rig = bahrain()

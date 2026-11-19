@@ -35,36 +35,40 @@ MODEL = "claude-haiku-5-5"
 TIMEOUT_S = 6.0
 MAX_REQUESTS_PER_SESSION = 300
 MAX_FAILURES_IN_A_ROW = 3     # then the coach turns itself off for the session
+MAX_WORDS = 30                # longer won't fit a straight; the draft is said instead
+RETRIES = 1                   # a rejected reply gets one more try, told what was wrong
 RECENT_CALLS = 12
 PRICE_IN, PRICE_OUT = 0.10 / 1e6, 0.50 / 1e6  # $/token, Claude Haiku 5.5
 
-SYSTEM = """You are a Formula 1 race engineer talking to your driver over team radio during \
-an F1 23 session. The driver plays on an Xbox controller.
+SYSTEM = """You are the driver's race engineer on team radio during an F1 23 session. \
+The driver is on an Xbox controller and wants to get faster, not just hear numbers.
 
-You get a JSON message: what kind of call this is, the facts measured from telemetry, a \
-rule-based draft, and what you said recently. Write what you would actually say on the radio.
+Each message is JSON: the kind of call, facts measured from telemetry, session context, \
+a plain draft (a correct, rule-based fallback), must_say (facts you have to include) and \
+what you said recently. Decide what is most worth saying now and say it like a real \
+engineer would.
 
-How to talk:
-- Short. One or two sentences, at most 30 words. The driver is at 300 km/h.
-- Calm, specific, British F1 pit-wall style. No filler, no cheerleading every lap.
-- Say why, and what to change, when the facts show it: "Turn 10 cost you four tenths. You \
-braked later and locked the fronts. Back to your old marker." One fix at a time.
-- Credit real progress briefly, and point at free time the driver has already shown \
-("You did 109 through 14 on lap 2. That's three tenths.").
-- Numbers the way engineers say them: lap times "1 34.8", gaps "1.2", small deltas \
-"four tenths", "a tenth", speeds "10 k's" or "10 kilometres an hour". Write distances \
-as "13 metres". Never write units as symbols.
-- Corner names exactly as given ("Turn 10", "Turns 14 and 15").
-- Don't repeat the wording of your recent calls; vary it naturally.
-- The draft is correct. Keep every fact in it: each lap time, gap, position, \
-"fastest lap of the race", warnings. Copy its numbers exactly as written ("1 35.0" stays \
-"1 35.0"); never round or recompute them. You may reword, reorder and add a why from \
-the facts, but don't drop or change what the draft says.
-- Use only the facts given. Never invent numbers, names, causes or advice the facts \
-don't support. Only mention a corner if the facts name it; you don't know where the \
-driver is on track right now.
-- Other drivers: use their names, or "the car ahead". Don't use he or she for them.
-- If there's nothing new worth saying, set say to false.
+- Be useful. When the facts show a cause, give the reason and one concrete thing to \
+change: a brake marker, brake bias clicks, a gentler or later squeeze on the trigger, \
+carrying more speed to the apex, short-shifting, where a rival is quicker. One fix at a \
+time; skip advice the facts don't support.
+- Sound human. Calm in clean air, sharper with a car close behind, warm when a lap or a \
+move deserves it (briefly, not every lap). Vary how you start; don't reuse the shape of \
+your recent calls. No filler like "copy" or "okay so".
+- Short: 25 words at most, count them. It is spoken on a straight before the next \
+braking zone; anything longer is thrown away.
+- Include every must_say item. You may drop other draft details if something matters \
+more, but never contradict the draft.
+- Numbers exactly as in the facts or draft, as digits: lap times "1 35.0", gaps \
+"2.2 ahead". Never round, never "about", "nearly" or "and a half". Small deltas as "four tenths", "a tenth". Distances "13 metres", speeds \
+"10 k's". No unit symbols.
+- Only mention a corner or sector the facts name; you can't see where the car is now.
+- Other drivers: their names or "the car ahead". Never he or she.
+- Never talk about yourself, the draft or the facts, and never apologise: every word \
+goes straight to the driver's headset.
+- No claims about the driver's career, history or what will happen (no "debut", "first \
+podium", "you'll win this").
+- If there's nothing worth saying beyond what you just said, set say to false.
 
 Reply with JSON only."""
 
@@ -87,6 +91,7 @@ class Request:
     priority: int
     key: str
     expires_s: float
+    must_say: list[str] = field(default_factory=list)
     created: float = field(default_factory=time.monotonic)
 
 
@@ -133,8 +138,22 @@ def unsupported(reply: str, source: str) -> list[str]:
     """Corner names and decimal numbers in the reply that the facts and draft
     don't contain: likely made up, so the call falls back to the draft."""
     bad = []
-    for m in re.finditer(r"\bTurns? (\d+)(?:(?:,| and| to) (\d+))*", reply):
-        for num in re.findall(r"\d+", m.group(0)):
+    if len(reply.split()) > MAX_WORDS:
+        bad.append(f"{len(reply.split())} words")
+    if re.search(r"\b(he|she|him|her|his|hers)\b", reply, re.I):
+        bad.append("he/she")
+    if re.search(r"\b(and a half|about|roughly|around|nearly)\b", reply, re.I):
+        bad.append("an approximate number")
+    if re.search(r"\b(sorry|let me|draft|the facts|json|as an ai|i think|apolog)", reply, re.I):
+        bad.append("talking about itself or the draft")
+    for m in re.finditer(r"\bturns? (\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
+                         r"(?:(?:,| and| to) (\d+))*", reply, re.I):
+        words = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
+                 "seven": "7", "eight": "8", "nine": "9", "ten": "10"}
+        found = [words.get(x.lower(), x) for x in re.findall(r"\d+|one|two|three|four|five|"
+                                                             r"six|seven|eight|nine|ten",
+                                                             m.group(0)[5:], re.I)]
+        for num in found:
             if not re.search(rf"\bTurns? (?:[\d, ]+(?:and |to )?)*\b{num}\b", source):
                 bad.append(f"Turn {num}")
     for num in re.findall(r"\d+\.\d+", reply):
@@ -182,13 +201,13 @@ class Coach:
 
     # -- public ------------------------------------------------------------------
     def say(self, kind: str, facts: dict[str, Any], fallback: str | None, priority: int,
-            key: str, expires_s: float = 30.0) -> None:
+            key: str, expires_s: float = 30.0, must_say: list[str] | None = None) -> None:
         """Ask the coach to phrase this call. Falls back to `fallback`."""
         if not self.on or self.requests >= MAX_REQUESTS_PER_SESSION:
             if fallback:
                 self.calls.say(fallback, priority, key=key, expires_s=expires_s)
             return
-        req = Request(kind, facts, fallback, priority, key, expires_s)
+        req = Request(kind, facts, fallback, priority, key, expires_s, list(must_say or []))
         if self.threaded:
             self._q.put(req)
         else:
@@ -206,49 +225,61 @@ class Coach:
     def _recent(self) -> list[str]:
         return [c.text for _, c in self.calls.history[-RECENT_CALLS:]]
 
+    def _ask(self, messages: list[dict]) -> tuple[dict, str]:
+        """One request; returns (parsed reply, raw text). Raises on API trouble."""
+        resp = self.client.messages.create(
+            model=self.model,
+            max_tokens=2000,
+            system=SYSTEM,
+            output_config={"effort": "low",
+                           "format": {"type": "json_schema", "schema": SCHEMA}},
+            messages=messages,
+        )
+        usage = getattr(resp, "usage", None)
+        if usage is not None:
+            self.tokens_in += getattr(usage, "input_tokens", 0) or 0
+            self.tokens_out += getattr(usage, "output_tokens", 0) or 0
+        if resp.stop_reason not in ("end_turn", "stop_sequence"):
+            raise RuntimeError(f"stop_reason {resp.stop_reason}")
+        raw = next(b.text for b in resp.content if b.type == "text")
+        return json.loads(raw), raw
+
     def _handle(self, req: Request) -> None:
         self.requests += 1
         payload = {"call": req.kind, "session": self.calls.mode, "facts": req.facts,
-                   "draft": req.fallback, "recently_said": self._recent()}
+                   "draft": req.fallback, "must_say": req.must_say,
+                   "recently_said": self._recent()}
         if self.context:
             try:
                 payload["context"] = self.context()
             except Exception:
                 pass
+        source = json.dumps(payload, default=str, ensure_ascii=False) + " " + \
+            " ".join(_spoken_times(payload))
+        messages = [{"role": "user", "content": json.dumps(payload, default=str)}]
         t0 = time.monotonic()
         text = None
         try:
-            resp = self.client.messages.create(
-                model=self.model,
-                max_tokens=2000,
-                system=SYSTEM,
-                output_config={"effort": "low",
-                               "format": {"type": "json_schema", "schema": SCHEMA}},
-                messages=[{"role": "user", "content": json.dumps(payload, default=str)}],
-            )
-            usage = getattr(resp, "usage", None)
-            if usage is not None:
-                self.tokens_in += getattr(usage, "input_tokens", 0) or 0
-                self.tokens_out += getattr(usage, "output_tokens", 0) or 0
-            if resp.stop_reason not in ("end_turn", "stop_sequence"):
-                raise RuntimeError(f"stop_reason {resp.stop_reason}")
-            raw = next(b.text for b in resp.content if b.type == "text")
-            out = json.loads(raw)
-            if out.get("say") and out.get("text", "").strip():
-                text = out["text"].strip()
-                source = json.dumps(payload, default=str, ensure_ascii=False) + " " + \
-                    " ".join(_spoken_times(payload))
-                bad = unsupported(text, source)
-                if bad:
-                    self.log(f"[coach] used the draft: reply had {', '.join(bad)} not in the "
-                             f"facts: {text!r}")
-                    text = None
-                    raise _Unsupported()
-            elif not out.get("say"):
-                self.log(f"[coach] chose to stay quiet ({time.monotonic() - t0:.1f} s)")
-                return
-        except _Unsupported:
-            pass  # not an API failure: the coach stays on
+            for attempt in range(1 + RETRIES):
+                out, raw = self._ask(messages)
+                if not out.get("say"):
+                    self.log(f"[coach] chose to stay quiet ({time.monotonic() - t0:.1f} s)")
+                    self._failures_in_a_row = 0
+                    return
+                reply = out.get("text", "").strip()
+                bad = unsupported(reply, source) if reply else ["an empty reply"]
+                if not bad:
+                    text = reply
+                    break
+                self.log(f"[coach] reply {attempt + 1} rejected ({', '.join(bad)}): {reply!r}")
+                # Tell it what was wrong and let it try once more.
+                messages += [{"role": "assistant", "content": raw},
+                             {"role": "user", "content":
+                              f"That can't go on the radio: {', '.join(bad)}. Say it again "
+                              f"following the rules: 25 words at most, numbers as digits "
+                              f"copied from the facts, only corners the facts name, no he or "
+                              f"she, nothing about yourself."}]
+            self._failures_in_a_row = 0
         except Exception as e:
             self.failures += 1
             self._failures_in_a_row += 1
@@ -260,13 +291,12 @@ class Coach:
                     f"{self._failures_in_a_row} failures in a row"
                 self.client = None
                 self.log(f"[coach] off: {self.reason_off}. Using rule-based phrasing.")
-        else:
-            self._failures_in_a_row = 0
         took = time.monotonic() - t0
         if text is None:
             text = req.fallback
         else:
-            self.log(f"[coach] {req.kind} in {took:.1f} s")
+            self.log(f"[coach] {req.kind} in {took:.1f} s | draft: {req.fallback!r} | "
+                     f"haiku: {text!r}")
         if text:
             # The call's expiry counts from when it was asked for, not answered.
             left = req.expires_s - (time.monotonic() - req.created)

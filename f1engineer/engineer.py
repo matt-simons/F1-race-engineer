@@ -78,7 +78,7 @@ class Engineer:
         # No coach given: rule-based phrasing only (tests, replays, offline).
         self.coach = coach or Coach(calls, enabled=False)
         self.coach.context = self.context
-        self.timing.coach = self.race.coach = self.coach
+        self.timing.coach = self.race.coach = self.rules.coach = self.coach
         self.timing.analyst_facts = lambda: {k: v for k, v in (self.analyst.last_facts or {}).items()
                                              if not k.startswith("_")} or None
         self.timing.rules = self.rules
@@ -172,6 +172,8 @@ class Engineer:
 
     def _lap_coaching(self, lap) -> None:
         """Where the lap was won or lost against your reference, and why."""
+        if self.calls.mode == "race":
+            return  # merged into the race lap-end call
         facts = self.analyst.analyse(lap)
         if not facts or self.calls.mode == "qualifying":
             return
@@ -227,7 +229,13 @@ class Engineer:
 
     def _lap_complete(self, lap) -> None:
         if self.calls.mode == "race":
-            self.race.lap_complete(lap)
+            # One lap-end call in a race: time, gaps and the best advice.
+            facts = self.analyst.analyse(lap)
+            line = self.analyst.fallback_line(facts) if facts else None
+            if facts:
+                facts = dict(facts)
+                facts["incidents_this_lap"] = self.rules.summary(self.rules.on_laps({lap.lap_num}))
+            self.race.lap_complete(lap, facts, line)
             return
         if not lap.lap_time_ms:
             return

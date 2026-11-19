@@ -135,16 +135,52 @@ class TestGuard(unittest.TestCase):
     def test_made_up_corner_or_number_uses_the_draft(self):
         for reply in ("Great start, P11. Keep the momentum into Turn 1.",
                       "1 34.9, a clean lap."):
-            calls, coach = rig(FakeClient({"say": True, "text": reply}))
+            calls, coach = rig(FakeClient({"say": True, "text": reply},
+                                          {"say": True, "text": reply}))  # and the retry
             coach.say("race_lap", {"lap": 3}, "1 35.0. That's the fastest lap of the race.",
                       P2, key="lap_time")
             self.assertEqual(queued(calls)[-1][0], "1 35.0. That's the fastest lap of the race.")
             self.assertTrue(coach.on)  # a bad reply isn't an API failure
 
+    def test_rejected_reply_gets_one_retry_with_feedback(self):
+        client = FakeClient({"say": True, "text": "Hamilton's quicker in sector two, he's "
+                                                  "finding time there."},
+                            {"say": True, "text": "Hamilton's quicker in sector two, "
+                                                  "nine tenths. Match the exit there."})
+        calls, coach = rig(client)
+        coach.say("race_advice", {"sector": "two", "delta_s": 0.88},
+                  "Hamilton's quicker in sector two, nine tenths.", P2, key="advice")
+        self.assertEqual(queued(calls)[-1][0],
+                         "Hamilton's quicker in sector two, nine tenths. Match the exit there.")
+        retry = client.messages.requests[1]["messages"]
+        self.assertEqual([m["role"] for m in retry], ["user", "assistant", "user"])
+        self.assertIn("he/she", retry[-1]["content"])
+
+    def test_meta_text_is_caught(self):
+        from f1engineer.coach import unsupported
+        self.assertTrue(unsupported("Lap one done, 1 22.1 is not in the car yet, sorry, "
+                                    "let me tighten it: Hamilton 1.6 ahead.", "1.6 22.1"))
+
     def test_lap_time_from_milliseconds_is_supported(self):
         calls, coach = rig(FakeClient({"say": True, "text": "1 36.1 that lap. Sainz 1.5 ahead."}))
         coach.say("race_lap", {"lap_time_ms": 96102}, "Sainz 1.5 ahead.", P2, key="lap_time")
         self.assertEqual(queued(calls)[-1][0], "1 36.1 that lap. Sainz 1.5 ahead.")
+
+    def test_real_bad_replies_from_the_montreal_run_are_caught(self):
+        from f1engineer.coach import unsupported
+        src = json.dumps({"facts": {"gap_ahead": 2.2, "where": "Turn 10"},
+                          "draft": "Hamilton 2.2 ahead. Gap behind 0.5."})
+        cases = {
+            "Lovely start. You're third now, keep that momentum into turn one.": "Turn 1",
+            "Hamilton's quicker in sector two, so that's where he's finding time.": "he/she",
+            "Hamilton two and a half up the road.": "an approximate number",
+            "Lap four, not your best this time. The lock-up and wheelspin cost you four "
+            "tenths; brake a touch later and squeeze the throttle gently out. One lap to "
+            "go, Hamilton 2.2 up, Stroll a tenth behind.": "words",  # real: 38 words
+        }
+        for reply, problem in cases.items():
+            bad = unsupported(reply, src)
+            self.assertTrue(any(problem in b for b in bad), (reply, bad))
 
     def test_supported_reply_passes(self):
         from f1engineer.coach import unsupported

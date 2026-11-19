@@ -194,7 +194,16 @@ With an Anthropic API key, [Claude Haiku](https://docs.claude.com/en/docs/about-
 - race lap-end gaps
 - the race start summary and result
 
-Haiku gets the measured facts as compact JSON, the rule-based wording as a draft, and the last 12 things the engineer said. It picks what matters, explains why, says what to change, and avoids repeating itself. It never sees raw telemetry.
+Haiku gets the measured facts as compact JSON, the rule-based wording as a draft, the facts it must keep (like "fastest lap of the race"), and the last 12 things the engineer said. It acts as the engineer: it picks what matters, explains why, says what to change, and avoids repeating itself. It never sees raw telemetry.
+
+**Checks on every reply:** a reply that fails any of these is sent back once with what was wrong. If the retry fails too, the draft is said.
+- 30 words at most, so it fits a straight
+- every number copied from the facts, with no rounding or "about"
+- only corners the facts name
+- no he/she for other drivers
+- no talking about itself or the draft
+
+Every live session writes `recordings/session_….log` with each call, and for coached calls the draft and Haiku's reply side by side.
 
 - **Setup:** `export ANTHROPIC_API_KEY=...`, or `ant auth login`. The startup line says whether the coach is on.
 - **Offline is fine:** urgent calls never go through Haiku. If it's slow (over 6 s), down, refuses, or there's no key, the rule-based wording is said instead. After 3 failures in a row it turns itself off for the session.
@@ -202,6 +211,13 @@ Haiku gets the measured facts as compact JSON, the rule-based wording as a draft
 - **Privacy:** what's sent is lap facts, the session context (track, session type, assists, tyres, position) and the AI drivers' names. Nothing else.
 - **Off:** `--no-coach`, or `F1ENGINEER_COACH=off`.
 - **Try it on a recording:** `.venv/bin/python scripts/replay_calls.py --coach recordings/session_XXXX.f1rec`
+
+### Race advice
+- **Lap end:** two short calls. First the lap time (if notable) and gaps. Then, once everyone's sector times for that lap are in, the one piece of advice that matters most:
+  - a mistake with its cause ("Turn 10 cost you four tenths. Braked 12 metres later…")
+  - where the car ahead is quicker ("Hamilton's quicker in sector two, nine tenths."), or where the car close behind is quicker ("…That's where to defend.")
+- **Lock-ups:** single small ones are kept for the debrief. A repeat at the same corner, a big one, or the same wheel locking 3 times is a pattern call with your brake bias: "Front right's locked 3 times now… Bias is 63, try a couple of clicks back."
+- **Position calls:** they name the car, e.g. "P3, past Stroll." or "Stroll's through, P4."
 
 ### Corners
 Calls name the corner where it matters, e.g. "That lap's gone, a second down in Turn 2", meaning the corner where the most time went, not where the delta happened to cross a second. Corner maps for 28 tracks come from [Pits n' Giggles](https://github.com/ashwin-nat/pits-n-giggles) (MIT License, see `f1engineer/tracks/NOTICE`).

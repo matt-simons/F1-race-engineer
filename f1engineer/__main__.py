@@ -36,6 +36,28 @@ def _raise_interrupt(*_):
     raise KeyboardInterrupt
 
 
+class SessionLog:
+    """Every call, coach reply and button press, written to a .log file next
+    to the recording, so you can see afterwards what was said (the live
+    readout redraws over printed lines)."""
+
+    def __init__(self, path: Path | None, echo: bool):
+        self.echo = echo
+        self.f = open(path, "a", encoding="utf-8", buffering=1) if path else None
+        self.path = path
+
+    def __call__(self, msg: str) -> None:
+        line = f"{datetime.now():%H:%M:%S} {msg}"
+        if self.f:
+            self.f.write(line + "\n")
+        if self.echo:
+            print(msg)
+
+    def close(self) -> None:
+        if self.f:
+            self.f.close()
+
+
 def _make_engineer(args, state: SessionState, log):
     """Build voice + call manager + engineer, or return (None, None) if muted."""
     if getattr(args, "mute", False):
@@ -45,8 +67,9 @@ def _make_engineer(args, state: SessionState, log):
     voice = Voice(tts, radio=not args.no_radio)
     calls = CallManager(state, voice, make_player(), log=log, mode=args.mode)
     coach = make_coach(calls, enabled=False if getattr(args, "no_coach", False) else None,
-                       log=print)
+                       log=log)
     print(f"[coach] {coach.describe()}")
+    log(f"[coach] {coach.describe()}")
     eng = Engineer(state, calls, repeat_button=args.repeat_button,
                    status_button=args.status_button, coach=coach)
     voice.prerender(PRERENDER)
@@ -60,13 +83,17 @@ def cmd_live(args) -> int:
     if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, _raise_interrupt)
     state = SessionState()
+    stamp = f"session_{datetime.now():%Y%m%d_%H%M%S}"
+    Path(args.out_dir).mkdir(parents=True, exist_ok=True)
     # The live readout shows recent calls, so only print them when it's off.
-    calls, eng = _make_engineer(args, state, log=print if args.quiet else (lambda _m: None))
+    slog = SessionLog(Path(args.out_dir) / f"{stamp}.log", echo=args.quiet)
+    calls, eng = _make_engineer(args, state, log=slog)
     rec = None
     if not args.no_record:
-        path = Path(args.out_dir) / f"session_{datetime.now():%Y%m%d_%H%M%S}.f1rec"
+        path = Path(args.out_dir) / f"{stamp}.f1rec"
         rec = Recorder(path)
         print(f"Recording to {path}")
+    print(f"Calls and coach replies logged to {slog.path}")
 
     def handle(data: bytes, t: float) -> None:
         if rec:
@@ -96,8 +123,11 @@ def cmd_live(args) -> int:
             calls.stop()
         if eng and eng.coach.requests:
             c = eng.coach
-            print(f"\n[coach] {c.requests} requests, {c.failures} fell back, "
-                  f"{c.tokens_in} tokens in / {c.tokens_out} out, about ${c.cost():.4f}")
+            summary = (f"[coach] {c.requests} requests, {c.failures} fell back, "
+                       f"{c.tokens_in} tokens in / {c.tokens_out} out, about ${c.cost():.4f}")
+            print("\n" + summary)
+            slog(summary)
+        slog.close()
         if rec:
             rec.close()
             print(f"\nSaved {rec.count} packets to {rec.path}")
