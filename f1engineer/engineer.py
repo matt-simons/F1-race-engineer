@@ -15,6 +15,7 @@ from typing import Any
 from . import speech
 from .calls import P1, P2, P3, CallManager
 from .state import SessionState
+from .coach import Coach
 from .damage_calls import DamageCalls
 from .lapcompare import LapAnalyst
 from .race_calls import RaceCalls
@@ -53,7 +54,8 @@ PENALTY_TYPES = {0: "Drive-through penalty.", 1: "Stop-go penalty.", 2: "Grid pe
 
 class Engineer:
     def __init__(self, state: SessionState, calls: CallManager,
-                 repeat_button: str = "UDP_ACTION_1", status_button: str = "UDP_ACTION_2"):
+                 repeat_button: str = "UDP_ACTION_1", status_button: str = "UDP_ACTION_2",
+                 coach: Coach | None = None):
         self.state = state
         self.calls = calls
         self.repeat_button = repeat_button
@@ -73,6 +75,12 @@ class Engineer:
         self.rules = RulesEngine(state, calls)
         self.race = RaceCalls(state, calls)
         self.analyst = LapAnalyst(state, calls, self.rules)
+        # No coach given: rule-based phrasing only (tests, replays, offline).
+        self.coach = coach or Coach(calls, enabled=False)
+        self.coach.context = self.context
+        self.timing.coach = self.race.coach = self.coach
+        self.timing.analyst_facts = lambda: {k: v for k, v in (self.analyst.last_facts or {}).items()
+                                             if not k.startswith("_")} or None
         self.timing.rules = self.rules
         state.subscribe(self._on_state_event)
 
@@ -168,8 +176,31 @@ class Engineer:
         if not facts or self.calls.mode == "qualifying":
             return
         line = self.analyst.fallback_line(facts)
-        if line:
-            self.calls.say(line, P3, key="lap_coach", expires_s=40)
+        if line or self.coach.on:
+            sent = {k: v for k, v in facts.items() if not k.startswith("_")}
+            sent["incidents_this_lap"] = self.rules.summary(self.rules.on_laps({lap.lap_num}))
+            self.coach.say("lap_coaching", sent, line, P3, key="lap_coach", expires_s=40)
+
+    def context(self) -> dict[str, Any]:
+        """Session context sent with every coach request."""
+        s = self.state
+        out: dict[str, Any] = {}
+        if s.session:
+            out["track"] = s.session["track_name"]
+            out["session"] = s.session["session_type_name"]
+        if s.lap:
+            out["lap"] = s.lap["current_lap_num"]
+            if self.calls.mode == "race":
+                out["position"] = s.lap["car_position"]
+                out["total_laps"] = (s.session or {}).get("total_laps")
+        if s.status:
+            out["assists"] = {"traction_control": s.status["traction_control_name"],
+                              "abs": bool(s.status["anti_lock_brakes"])}
+            out["tyres"] = {"compound": s.status["tyre_compound_name"],
+                            "age_laps": s.status["tyres_age_laps"]}
+            if s.damage:
+                out["tyres"]["wear_pct"] = round(sum(s.damage["tyres_wear"]) / 4)
+        return out
 
     def _spin_cause(self) -> str:
         """What started it: wheelspin or a lock-up just before the car went."""

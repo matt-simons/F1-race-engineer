@@ -26,6 +26,7 @@ from .recording import Recorder, read_recording, replay, replay_to_udp
 from .state import SessionState
 from . import packets as P
 from .calls import CallManager
+from .coach import from_env as make_coach
 from .engineer import PRERENDER, Engineer
 from .voice import (DEFAULT_VOICE, DEFAULT_VOICE_DIR, Voice, download_voice, make_player,
                     make_tts, wav_duration)
@@ -43,8 +44,11 @@ def _make_engineer(args, state: SessionState, log):
     print(f"[voice] using {tts.name}")
     voice = Voice(tts, radio=not args.no_radio)
     calls = CallManager(state, voice, make_player(), log=log, mode=args.mode)
+    coach = make_coach(calls, enabled=False if getattr(args, "no_coach", False) else None,
+                       log=print)
+    print(f"[coach] {coach.describe()}")
     eng = Engineer(state, calls, repeat_button=args.repeat_button,
-                   status_button=args.status_button)
+                   status_button=args.status_button, coach=coach)
     voice.prerender(PRERENDER)
     calls.start()
     return calls, eng
@@ -90,6 +94,10 @@ def cmd_live(args) -> int:
     finally:
         if calls:
             calls.stop()
+        if eng and eng.coach.requests:
+            c = eng.coach
+            print(f"\n[coach] {c.requests} requests, {c.failures} fell back, "
+                  f"{c.tokens_in} tokens in / {c.tokens_out} out, about ${c.cost():.4f}")
         if rec:
             rec.close()
             print(f"\nSaved {rec.count} packets to {rec.path}")
@@ -244,6 +252,8 @@ def _voice_args(p) -> None:
 
 
 def _engineer_args(p) -> None:
+    p.add_argument("--no-coach", action="store_true",
+                   help="don't use Claude Haiku to phrase calls (rule-based wording only)")
     p.add_argument("--mode", choices=["practice", "qualifying", "race"],
                    help="override the mode picked from the session type")
     p.add_argument("--repeat-button", default="UDP_ACTION_1",

@@ -54,6 +54,7 @@ class TimingCalls:
         self.delta = LiveDelta(state)
         self.delta.excluded = calls.lost_laps  # spun or aborted laps aren't a fair reference
         self.rules = None  # the engineer's RulesEngine: lock-ups etc. for the debrief
+        self.coach = None  # the engineer's Coach: phrases the debrief
         self.reset()
 
     def reset(self) -> None:
@@ -159,7 +160,15 @@ class TimingCalls:
         if status == DRIVER_IN_LAP and prev == DRIVER_FLYING:
             text = self.debrief()
             if text:
-                self.calls.say(text, P2, key="debrief", expires_s=90)
+                facts = {"timesheet_and_mistakes": text}
+                analyst_facts = getattr(self, "analyst_facts", None)
+                if analyst_facts:
+                    facts["last_lap_vs_best"] = analyst_facts()
+                if self.coach:
+                    self.coach.say("qualifying_debrief", facts, text, P2, key="debrief",
+                                   expires_s=90)
+                else:
+                    self.calls.say(text, P2, key="debrief", expires_s=90)
         elif status == DRIVER_GARAGE and prev in (DRIVER_IN_LAP, DRIVER_FLYING, DRIVER_OUT_LAP):
             left = self.state.session["session_time_left"]
             # This says the time left, so skip a "10 minutes left" marker just after it.

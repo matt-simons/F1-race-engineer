@@ -91,8 +91,8 @@ Python, stdlib for M1; later NumPy, SQLite, Anthropic SDK, Piper, sounddevice.
 | M1 | Telemetry in: decode, live readout, record/replay, CSV export | ✅ Done |
 | M2 | Voice out + call queue + quiet zones + controller push-to-talk | ✅ Done |
 | M3 | Rules engine: lock-ups, wheelspin, temps, wear, fuel, ERS | ✅ Done (race rules not yet checked on a recorded race) |
-| M4 | Corner model + reference lap | Next (corner maps already in, from Pits n' Giggles) |
-| M5 | Haiku coach | |
+| M4 | Corner model + reference lap | ✅ Done |
+| M5 | Haiku coach | ✅ Built (Claude Haiku 5.5, rule-based fallback); latency and wording to check with a real key |
 | M6 | Race strategy | |
 | M7 | Review dashboard (optional) | |
 

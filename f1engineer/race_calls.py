@@ -62,6 +62,14 @@ class RaceCalls:
         self._finished = False
         self.calls.opening = False
 
+    def _say(self, kind: str, facts: dict, text: str, priority: int, key: str,
+             expires_s: float) -> None:
+        coach = getattr(self, "coach", None)
+        if coach is not None:
+            coach.say(kind, facts, text, priority, key=key, expires_s=expires_s)
+        else:
+            self.calls.say(text, priority, key=key, expires_s=expires_s)
+
     # -- events ------------------------------------------------------------------
     def on_event(self, e: dict[str, Any]) -> None:
         code = e["code"]
@@ -131,7 +139,8 @@ class RaceCalls:
             text = f"Held position, P{pos}."
         else:
             text = f"Lost {-moved} at the start. P{pos}. Plenty of time."
-        self.calls.say(text, P2, key="position", expires_s=20)
+        self._say("race_start", {"grid": self.grid, "position": pos, "places_gained": moved},
+                  text, P2, key="position", expires_s=20)
 
     def _track_position(self, pos: int, now: float) -> None:
         if self._said_pos is None:
@@ -179,7 +188,10 @@ class RaceCalls:
         if gaps:
             parts.append(gaps)
         if parts:
-            self.calls.say(" ".join(parts), P2, key="lap_time", expires_s=30)
+            self._say("race_lap", {"lap": lap.lap_num, "lap_time_ms": lap.lap_time_ms,
+                                   "best_before_ms": best_before,
+                                   "gaps": self._gaps_prev}, " ".join(parts), P2,
+                      key="lap_time", expires_s=30)
 
     def gaps_text(self) -> str:
         """'Russell 1.2 ahead, you're catching, three tenths a lap. Gap behind 2.4.'"""
@@ -245,7 +257,9 @@ class RaceCalls:
             text += f" Best lap {speech.lap_time(best)}."
         if pos > 1:
             text += " Great job, bring it home."
-        self.calls.say(text, P1, key="result", expires_s=60)
+        self._say("race_result", {"position": pos, "grid": self.grid,
+                                  "fastest_lap": fastest, "best_lap_ms": best},
+                  text, P1, key="result", expires_s=60)
 
     def _race_fastest_lap_is_mine(self) -> bool:
         s = self.state

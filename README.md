@@ -8,7 +8,10 @@ A race engineer for F1 23 that reads the game's live telemetry and coaches you o
 - **Incidents:** spins, contact, damage and punctures.
 - **Coaching:** lock-ups, wheelspin and tyre temperatures, plus race checks on wear, fuel and battery.
 
-It only talks on straights, never in braking zones. Corner-by-corner comparison with your best lap comes next. The full plan is in [`docs/PLAN.md`](docs/PLAN.md).
+- **Lap comparison:** where each lap was won or lost against your best, and why, e.g. "Turn 10 cost you four tenths. Braked 13 metres later, locked up."
+- **Haiku coach:** Claude Haiku can phrase these calls more naturally and with more variety. It's optional, and needs an Anthropic API key.
+
+It only talks on straights, never in braking zones. The full plan is in [`docs/PLAN.md`](docs/PLAN.md).
 
 ## Requirements
 - **Linux (Bazzite, Fedora, SteamOS…)** with F1 23 running through Steam/Proton, or Windows
@@ -165,6 +168,41 @@ Thresholds come from your recorded sessions:
 - **Brakes:** brakes peak at about 1050 °C in normal driving, so there's no "hot brakes" call.
 - **Race checks:** the race rules haven't been checked against a recorded race yet.
 
+### Lap comparison (every lap, against your best)
+At the end of each lap, the engineer compares it with your best lap corner by corner. It measures:
+- time lost or gained
+- brake point (where the braking that ends at the apex began)
+- minimum speed
+- where you were back to full throttle
+- lock-ups and wheelspin
+
+The biggest difference becomes one call:
+
+| Lap | Example |
+|---|---|
+| Slower lap | "Turn 10 cost you four tenths. Braked 13 metres later, locked up. Back to your old brake marker." |
+| New best | "Most of it from Turn 12, two tenths." |
+
+It also works out a **theoretical best**: your best time through each corner from any lap, which shows corners where you've already gone faster. In the Bahrain race, laps 2 and 4 carried about 20 km/h more through Turns 14–15 than the best lap.
+
+Spun or abandoned laps, and a race's standing-start lap, are never used as the reference.
+
+### Haiku coach (optional)
+With an Anthropic API key, [Claude Haiku](https://docs.claude.com/en/docs/about-claude/models) phrases these calls:
+- end-of-lap coaching
+- the qualifying debrief
+- race lap-end gaps
+- the race start summary and result
+
+Haiku gets the measured facts as compact JSON, the rule-based wording as a draft, and the last 12 things the engineer said. It picks what matters, explains why, says what to change, and avoids repeating itself. It never sees raw telemetry.
+
+- **Setup:** `export ANTHROPIC_API_KEY=...`, or `ant auth login`. The startup line says whether the coach is on.
+- **Offline is fine:** urgent calls never go through Haiku. If it's slow (over 6 s), down, refuses, or there's no key, the rule-based wording is said instead. After 3 failures in a row it turns itself off for the session.
+- **Cost:** Claude Haiku 5.5 at low effort, about $0.0002 a call. A race is a few cents. The total is printed when you stop.
+- **Privacy:** what's sent is lap facts, the session context (track, session type, assists, tyres, position) and the AI drivers' names. Nothing else.
+- **Off:** `--no-coach`, or `F1ENGINEER_COACH=off`.
+- **Try it on a recording:** `.venv/bin/python scripts/replay_calls.py --coach recordings/session_XXXX.f1rec`
+
 ### Corners
 Calls name the corner where it matters, e.g. "That lap's gone, a second down in Turn 2", meaning the corner where the most time went, not where the delta happened to cross a second. Corner maps for 28 tracks come from [Pits n' Giggles](https://github.com/ashwin-nat/pits-n-giggles) (MIT License, see `f1engineer/tracks/NOTICE`).
 
@@ -196,6 +234,9 @@ python -m unittest discover -s tests -t .
 | `f1engineer/timing_calls.py` | Timing and session calls: debriefs, out-lap prep, time left, lost push laps |
 | `f1engineer/damage_calls.py` | Impacts and damage: collisions, big hits, punctures, what broke, what to do |
 | `f1engineer/rules.py` | Rules engine: lock-ups, wheelspin, tyre and brake temps, race wear, fuel and battery |
+| `f1engineer/race_calls.py` | Race: grid radio check, quiet opening, positions, gaps, result |
+| `f1engineer/lapcompare.py` | Corner-by-corner comparison with your best lap; theoretical best |
+| `f1engineer/coach.py` | Optional Claude Haiku phrasing, with rule-based fallback |
 | `f1engineer/corners.py` | Corner names by lap distance (maps in `f1engineer/tracks/`) |
 | `scripts/replay_calls.py` | Print every call the engineer would make over a recording |
 | `f1engineer/speech.py` | Radio-style numbers ("1 29.4", "four tenths") |
@@ -207,7 +248,7 @@ python -m unittest discover -s tests -t .
 1. ~~Telemetry in~~ ✅
 2. ~~Voice out + call queue + quiet zones + controller buttons~~ ✅
 3. ~~Rules engine: lock-ups, wheelspin, temps, wear, fuel, ERS~~ ✅
-4. Corner model + reference lap
-5. Haiku coach
+4. ~~Corner model + reference lap~~ ✅
+5. ~~Haiku coach~~ ✅ (built; not yet tried with a real key)
 6. Race strategy
 7. Post-session review dashboard

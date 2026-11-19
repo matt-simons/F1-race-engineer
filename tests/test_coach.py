@@ -1,0 +1,160 @@
+"""The Haiku coach, against a fake client: no network, no API key needed."""
+
+import json
+import unittest
+from types import SimpleNamespace
+
+from f1engineer.calls import P2, P3, CallManager
+from f1engineer.coach import MAX_FAILURES_IN_A_ROW, Coach
+from f1engineer.state import SessionState
+from f1engineer.voice import SilentPlayer, Voice
+
+from tests.test_engineer import FakeTTS
+
+
+class FakeMessages:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.requests = []
+
+    def create(self, **kw):
+        self.requests.append(kw)
+        r = self.replies.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        if isinstance(r, SimpleNamespace):
+            return r
+        return SimpleNamespace(stop_reason="end_turn",
+                               content=[SimpleNamespace(type="text", text=json.dumps(r))],
+                               usage=SimpleNamespace(input_tokens=1200, output_tokens=60))
+
+
+class FakeClient:
+    def __init__(self, *replies):
+        self.messages = FakeMessages(replies)
+
+
+class AuthenticationError(Exception):
+    pass
+
+
+def rig(client=None, enabled=True):
+    state = SessionState()
+    clock = [100.0]
+    calls = CallManager(state, Voice(FakeTTS(), radio=False), SilentPlayer(),
+                        clock=lambda: clock[0], log=lambda m: None, threaded=False)
+    coach = Coach(calls, client=client, enabled=enabled, threaded=False, log=lambda m: None)
+    return calls, coach
+
+
+DRAFT = "Turn 10 cost you four tenths. Braked 13 metres later, locked up."
+FACTS = {"biggest_losses": [{"where": "Turn 10", "time_s": 0.41, "brake_point_m": 13,
+                             "causes": ["braked 13 m later", "locked up"]}]}
+
+
+def queued(calls):
+    return [(c.text, c.priority, c.key) for c in calls.queue]
+
+
+class TestCoach(unittest.TestCase):
+    def test_haiku_phrases_the_call(self):
+        client = FakeClient({"say": True, "text": "Lost four tenths into 10, you went in "
+                                                  "13 metres deeper and locked. Old marker."})
+        calls, coach = rig(client)
+        coach.context = lambda: {"track": "Bahrain", "lap": 5}
+        calls.say("1 34.8. That's the fastest lap of the race.", P2)
+        calls.tick()
+        coach.say("lap_coaching", FACTS, DRAFT, P3, key="lap_coach")
+        self.assertEqual(queued(calls)[-1][0], "Lost four tenths into 10, you went in 13 "
+                                               "metres deeper and locked. Old marker.")
+        req = client.messages.requests[0]
+        self.assertEqual(req["model"], "claude-haiku-5-5")
+        self.assertEqual(req["output_config"]["effort"], "low")
+        self.assertEqual(req["output_config"]["format"]["type"], "json_schema")
+        payload = json.loads(req["messages"][0]["content"])
+        self.assertEqual(payload["draft"], DRAFT)
+        self.assertEqual(payload["facts"], FACTS)
+        self.assertEqual(payload["context"], {"track": "Bahrain", "lap": 5})
+        self.assertEqual(payload["recently_said"], ["1 34.8. That's the fastest lap of the race."])
+        self.assertAlmostEqual(coach.cost(), 1200 * 0.10e-6 + 60 * 0.50e-6)
+
+    def test_can_choose_silence(self):
+        calls, coach = rig(FakeClient({"say": False, "text": ""}))
+        coach.say("lap_coaching", FACTS, DRAFT, P3, key="lap_coach")
+        self.assertEqual(queued(calls), [])
+
+    def test_falls_back_on_error_and_turns_off_after_repeated_failures(self):
+        errors = [TimeoutError("read timeout")] * MAX_FAILURES_IN_A_ROW
+        client = FakeClient(*errors)
+        calls, coach = rig(client)
+        for _ in range(MAX_FAILURES_IN_A_ROW):
+            coach.say("lap_coaching", FACTS, DRAFT, P3, key="lap_coach")
+            self.assertEqual(queued(calls)[-1][0], DRAFT)
+        self.assertFalse(coach.on)
+        coach.say("lap_coaching", FACTS, "Next draft.", P3, key="lap_coach2")
+        self.assertEqual(queued(calls)[-1][0], "Next draft.")  # no more requests
+        self.assertEqual(len(coach.calls.queue), 2)  # same key replaces: latest of each
+        self.assertEqual(coach.requests, MAX_FAILURES_IN_A_ROW)  # stopped asking
+
+    def test_bad_credentials_turn_it_off_at_once(self):
+        calls, coach = rig(FakeClient(AuthenticationError("invalid x-api-key")))
+        coach.say("lap_coaching", FACTS, DRAFT, P3, key="lap_coach")
+        self.assertEqual(queued(calls)[-1][0], DRAFT)
+        self.assertFalse(coach.on)
+
+    def test_refusal_or_truncation_falls_back(self):
+        for reason in ("refusal", "max_tokens"):
+            reply = SimpleNamespace(stop_reason=reason, content=[], usage=None)
+            calls, coach = rig(FakeClient(reply))
+            coach.say("lap_coaching", FACTS, DRAFT, P3, key="lap_coach")
+            self.assertEqual(queued(calls)[-1][0], DRAFT)
+
+    def test_off_says_the_draft_straight_away(self):
+        calls, coach = rig(enabled=False)
+        self.assertFalse(coach.on)
+        coach.say("race_lap", {}, "Sainz 1.5 ahead.", P2, key="lap_time")
+        self.assertEqual(queued(calls), [("Sainz 1.5 ahead.", P2, "lap_time")])
+
+    def test_answer_too_late_is_dropped(self):
+        calls, coach = rig(FakeClient({"say": True, "text": "Late."}))
+        import time
+        real = time.monotonic
+        try:
+            start = real()
+            time.monotonic = lambda: start  # request made...
+            from f1engineer import coach as C
+            req = C.Request("lap_coaching", FACTS, DRAFT, P3, "lap_coach", expires_s=5)
+            time.monotonic = lambda: start + 10  # ...answered after it expired
+            coach._handle(req)
+        finally:
+            time.monotonic = real
+        self.assertEqual(queued(calls), [])
+
+
+class TestEngineerUsesCoach(unittest.TestCase):
+    def test_lap_coaching_facts_are_json_and_have_no_internals(self):
+        from tests.test_lapcompare import lap, T10
+        from f1engineer.engineer import Engineer
+        from f1engineer import simulate as S, packets as P
+        client = FakeClient({"say": True, "text": "Turn 10 again, four tenths."})
+        state = SessionState()
+        calls = CallManager(state, Voice(FakeTTS(), radio=False), SilentPlayer(),
+                            clock=lambda: 0.0, log=lambda m: None, threaded=False)
+        coach = Coach(calls, client=client, threaded=False, log=lambda m: None)
+        eng = Engineer(state, calls, coach=coach)
+        state.feed(S.session(S.header(P.PACKET_SESSION, 0, 0), track_id=3, session_type=1,
+                             track_length=5408))
+        state.laps[3] = lap(3)
+        state.laps[4] = lap(4, {T10[0]: {"brake_shift": 15, "apex": 18.0}})
+        eng._lap_coaching(state.laps[4])
+        payload = json.loads(client.messages.requests[0]["messages"][0]["content"])
+        self.assertEqual(payload["call"], "lap_coaching")
+        self.assertNotIn("_segments", payload["facts"])
+        self.assertEqual(payload["facts"]["biggest_losses"][0]["where"], "Turn 10")
+        self.assertEqual(payload["context"]["track"], "Bahrain")
+        self.assertIn("Turn 10 cost you", payload["draft"])
+        self.assertEqual(calls.queue[-1].text, "Turn 10 again, four tenths.")
+
+
+if __name__ == "__main__":
+    unittest.main()
