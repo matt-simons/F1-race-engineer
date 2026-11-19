@@ -157,6 +157,20 @@ class TestSessionAndRecording(unittest.TestCase):
             back = [d for _, d in read_recording(path)]
         self.assertEqual(back, pkts)
 
+    def test_load_keeps_laps_after_session_change(self):
+        # Quitting to the menu sends a packet with a new session UID, which
+        # resets the live state. inspect/export must still see the laps.
+        from f1engineer.__main__ import _load
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.f1rec")
+            with Recorder(path) as rec:
+                for _, pkt in S.fake_session(laps=2):
+                    rec.write(pkt)
+                rec.write(S.session(S.header(P.PACKET_SESSION, 0, 0, uid=12345)))
+            sessions = _load(path)
+            self.assertEqual(len(sessions), 1)
+            self.assertEqual(len([l for l in sessions[0].laps.values() if l.lap_time_ms]), 2)
+
     def test_truncated_recording_reads_what_it_can(self):
         pkts = [p for _, p in S.fake_session(laps=1)][:50]
         with tempfile.TemporaryDirectory() as tmp:

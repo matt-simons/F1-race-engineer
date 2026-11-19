@@ -7,7 +7,9 @@ Priorities:
   P3  coaching. Waits for a quiet moment and counts against a per-lap budget.
 
 A quiet moment means: on the throttle, off the brake, steering straight, and
-enough time before the next braking zone to finish the sentence. The next
+enough time before the next braking zone to finish the sentence. When you're
+clearly not pushing (well below the reference lap's speed at this point, e.g.
+a cool-down or in-lap), being off the brake with the wheel straight is enough. The next
 braking zone comes from your reference lap (best valid lap, or the last
 completed lap until you have one).
 
@@ -35,6 +37,9 @@ DEFAULT_EXPIRY = {P1: 6.0, P2: 25.0, P3: 60.0}
 P3_BUDGET = {"practice": 3, "qualifying": 0, "race": 1}
 
 BRAKE_ON = 0.2
+# Below this fraction of the reference lap's speed at the same spot, you're
+# cruising rather than pushing.
+CRUISE_FRACTION = 0.85
 
 
 @dataclass
@@ -61,9 +66,11 @@ class QuietZones:
     def __init__(self, state: SessionState):
         self.state = state
         self._straight_since: float | None = None
+        self._coast_since: float | None = None
         self._ref: LapTrace | None = None
         self._ref_len = 0
         self._zones: list[float] = []
+        self._ref_dist: list[float] = []
 
     def _reference(self) -> LapTrace | None:
         s = self.state
@@ -86,7 +93,20 @@ class QuietZones:
                     zones.append(smp.lap_distance)
                 braking = smp.brake >= BRAKE_ON
             self._ref, self._ref_len, self._zones = ref, len(ref.samples), zones
+            self._ref_dist = [smp.lap_distance for smp in ref.samples]
         return self._zones
+
+    def reference_speed(self) -> float | None:
+        """Reference lap speed (km/h) at the current lap distance."""
+        if not self.braking_zones() or not self.state.lap or not self._ref_dist:
+            return None
+        i = bisect.bisect_left(self._ref_dist, self.state.lap["lap_distance"])
+        return self._ref.samples[min(i, len(self._ref_dist) - 1)].speed_kph
+
+    def _cruising(self) -> bool:
+        t = self.state.telemetry
+        ref = self.reference_speed()
+        return bool(t) and ref is not None and t["speed_kph"] < CRUISE_FRACTION * ref
 
     def seconds_to_next_braking(self) -> float | None:
         s = self.state
@@ -107,7 +127,11 @@ class QuietZones:
 
     def _on_straight(self) -> bool:
         t = self.state.telemetry
-        return bool(t) and t["throttle"] > 0.85 and t["brake"] < 0.05 and abs(t["steer"]) < 0.2
+        return bool(t) and t["throttle"] > 0.85 and self._coasting()
+
+    def _coasting(self) -> bool:
+        t = self.state.telemetry
+        return bool(t) and t["brake"] < 0.05 and abs(t["steer"]) < 0.2
 
     def observe(self, now: float) -> None:
         """Called every tick so we know how long we've been on a straight."""
@@ -116,6 +140,11 @@ class QuietZones:
                 self._straight_since = now
         else:
             self._straight_since = None
+        if self._coasting():
+            if self._coast_since is None:
+                self._coast_since = now
+        else:
+            self._coast_since = None
 
     def can_talk(self, needed_s: float, now: float) -> bool:
         s = self.state
@@ -126,7 +155,10 @@ class QuietZones:
             return True  # pit lane, garage, spun
         self.observe(now)
         if self._straight_since is None:
-            return False
+            cruising = self._coast_since is not None and now - self._coast_since >= 0.4 \
+                and self._cruising()
+            if not cruising:
+                return False
         ahead = self.seconds_to_next_braking()
         if ahead is None:
             # No reference lap yet: settle for having been on a straight a moment.

@@ -147,11 +147,28 @@ def cmd_download_voice(args) -> int:
     return 0
 
 
-def _load(path) -> SessionState:
+def _load(path) -> list[SessionState]:
+    """Every session in a recording that has laps, in order. Quitting to the
+    menu sends packets with a new session UID, which resets SessionState, so
+    keeping only the final state would lose the laps."""
     state = SessionState()
+    sessions: list[SessionState] = []
+
+    def keep(snapshot: SessionState) -> None:
+        if snapshot.laps and snapshot not in sessions:
+            sessions.append(snapshot)
+
     for _, data in read_recording(path):
+        uid = state.session_uid
+        before = SessionState()
+        before.__dict__.update(state.__dict__)   # shallow: _reset rebinds, never mutates
         state.feed(data)
-    return state
+        if state.session_uid != uid:
+            keep(before)
+    keep(state)
+    if not sessions:
+        sessions.append(state)
+    return sessions
 
 
 def cmd_inspect(args) -> int:
@@ -161,24 +178,27 @@ def cmd_inspect(args) -> int:
         first = first if first is not None else t
         last = t
         n += 1
-    state = _load(args.file)
+    sessions = _load(args.file)
     dur = (last - first) if n else 0
     print(f"{args.file}: {n} packets over {dur / 60:.1f} min")
-    if state.session:
-        s = state.session
-        print(f"Track: {s['track_name']}  Session: {s['session_type_name']}  Weather: {s['weather_name']}")
-    if state.status:
-        print(f"Assists: TC {state.status['traction_control_name']}, "
-              f"ABS {'on' if state.status['anti_lock_brakes'] else 'off'}")
-    print("Packets: " + ", ".join(f"{k} {v}" for k, v in sorted(state.packet_counts.items())))
-    if state.errors:
-        print(f"Bad packets: {state.errors} (last: {state.last_error})")
-    best = state.best_lap()
-    print("Laps (last session in file):")
-    for num in sorted(state.laps):
-        lap = state.laps[num]
-        flag = " *best*" if best is lap else (" invalid" if lap.invalid else "")
-        print(f"  Lap {num:2d}: {console._ms(lap.lap_time_ms)}  {len(lap.samples):5d} samples{flag}")
+    print("Packets: " + ", ".join(f"{k} {v}" for k, v in sorted(sessions[-1].packet_counts.items())))
+    errors = sessions[-1].errors
+    if errors:
+        print(f"Bad packets: {errors} (last: {sessions[-1].last_error})")
+    for state in sessions:
+        print()
+        if state.session:
+            s = state.session
+            print(f"Track: {s['track_name']}  Session: {s['session_type_name']}  Weather: {s['weather_name']}")
+        if state.status:
+            print(f"Assists: TC {state.status['traction_control_name']}, "
+                  f"ABS {'on' if state.status['anti_lock_brakes'] else 'off'}")
+        best = state.best_lap()
+        print("Laps:" if state.laps else "Laps: none")
+        for num in sorted(state.laps):
+            lap = state.laps[num]
+            flag = " *best*" if best is lap else (" invalid" if lap.invalid else "")
+            print(f"  Lap {num:2d}: {console._ms(lap.lap_time_ms)}  {len(lap.samples):5d} samples{flag}")
     return 0
 
 
@@ -187,9 +207,16 @@ CSV_FIELDS = ["session_time", "lap_distance", "speed_kph", "throttle", "brake", 
 
 
 def cmd_export(args) -> int:
-    state = _load(args.file)
-    out_dir = Path(args.out_dir or Path(args.file).with_suffix(""))
-    out_dir.mkdir(parents=True, exist_ok=True)
+    sessions = _load(args.file)
+    base = Path(args.out_dir or Path(args.file).with_suffix(""))
+    for k, state in enumerate(sessions, 1):
+        out_dir = base / f"session_{k}" if len(sessions) > 1 else base
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _export_laps(state, out_dir)
+    return 0
+
+
+def _export_laps(state: SessionState, out_dir: Path) -> None:
     for num, lap in sorted(state.laps.items()):
         path = out_dir / f"lap_{num:02d}.csv"
         with open(path, "w", newline="") as f:
@@ -206,7 +233,6 @@ def cmd_export(args) -> int:
                            + list(s.tyres_inner_temperature)
                            + list(s.wheel_slip_ratio or ("",) * 4))
         print(f"Wrote {path} ({len(lap.samples)} rows)")
-    return 0
 
 
 def _voice_args(p) -> None:

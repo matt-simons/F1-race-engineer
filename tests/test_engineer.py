@@ -138,6 +138,27 @@ class TestCallManager(unittest.TestCase):
         clock.t += 1
         self.assertIsNotNone(calls.tick())
 
+    def test_p2_plays_while_cruising(self):
+        # Cool-down / in-lap: well off the reference pace, off the brake and
+        # wheel straight but not on full throttle. Found on a real F1 23 lap.
+        state, clock, player, calls = make()
+        self._with_reference_lap(state)
+        drive(state, frame=300, dist=200.0, lap=2, speed=130, throttle=0.3)
+        calls.say("1 25.1, but it's deleted.", P2)
+        self.assertIsNone(calls.tick())  # needs a moment of coasting first
+        clock.t += 0.5
+        drive(state, frame=301, dist=220.0, lap=2, speed=130, throttle=0.3)
+        self.assertIsNotNone(calls.tick())
+
+    def test_p2_still_waits_part_throttle_at_pace(self):
+        state, clock, player, calls = make()
+        self._with_reference_lap(state)
+        drive(state, frame=300, dist=200.0, lap=2, speed=285, throttle=0.6)
+        calls.say("Lap time 1 29.4.", P2)
+        clock.t += 1
+        drive(state, frame=301, dist=220.0, lap=2, speed=285, throttle=0.6)
+        self.assertIsNone(calls.tick())
+
     def test_p1_interrupts_p2(self):
         state, clock, player, calls = make()
         drive(state)
@@ -249,6 +270,47 @@ class TestEngineer(unittest.TestCase):
         status = calls.history[-1][1].text
         self.assertIn("Softs", status)
         self.assertIn("percent worn", status)
+
+    def test_radio_check_waits_for_assists_to_settle(self):
+        # Time trial: the game sends default assists at session start and only
+        # applies the player's settings once the car is moving.
+        state = SessionState()
+        clock = Clock()
+        calls = CallManager(state, Voice(FakeTTS(), radio=False), SilentPlayer(),
+                            clock=clock, log=lambda m: None, threaded=False)
+        eng = Engineer(state, calls)
+        state.feed(S.session(S.header(P.PACKET_SESSION, 0, 0)))
+
+        def status(tc, abs_on, speed):
+            state.feed(S.car_status(S.header(P.PACKET_CAR_STATUS, 0, 0), tc=tc, abs_on=abs_on))
+            state.feed(S.car_telemetry(S.header(P.PACKET_CAR_TELEMETRY, 0, 0), speed=speed))
+            eng.update()
+
+        for _ in range(10):  # loading: defaults, stationary
+            status(2, 1, 0)
+            clock.t += 1
+        status(1, 1, 250)
+        clock.t += 3
+        status(1, 0, 250)
+        self.assertFalse(any(c.key == "radio_check" for c in calls.queue))
+        clock.t += 5
+        status(1, 0, 250)
+        texts = [c.text for c in calls.queue if c.key == "radio_check"]
+        self.assertEqual(len(texts), 1)
+        self.assertIn("Traction control medium, ABS off", texts[0])
+
+    def test_button_presses_are_logged(self):
+        state = SessionState()
+        logged = []
+        calls = CallManager(state, Voice(FakeTTS(), radio=False), SilentPlayer(),
+                            clock=lambda: 0.0, log=logged.append, threaded=False)
+        Engineer(state, calls)
+        h = S.header(P.PACKET_EVENT, 0, 0)
+        state.feed(S.button(h, 0x00100000))
+        state.feed(S.button(h, 0))
+        state.feed(S.button(h, 0x00200000))
+        self.assertIn("[button] UDP_ACTION_1: repeat last call", logged)
+        self.assertIn("[button] UDP_ACTION_2: status update", logged)
 
     def test_safety_car_and_penalty(self):
         state = SessionState()

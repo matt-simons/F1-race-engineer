@@ -25,6 +25,8 @@ PRERENDER = [
     "DRS enabled.",
 ]
 
+ASSISTS_SETTLE_S = 5.0
+
 PENALTY_TYPES = {0: "Drive-through penalty.", 1: "Stop-go penalty.", 2: "Grid penalty.",
                  5: "That's a warning.", 6: "We've been disqualified.",
                  17: "That's a black and white flag. Careful."}
@@ -39,6 +41,8 @@ class Engineer:
         self.status_button = status_button
         self._buttons_held = 0
         self._radio_check_done = False
+        self._assists: tuple | None = None
+        self._assists_since = 0.0
         self._safety_car = 0
         self._invalid_called_lap: int | None = None
         self._position: int | None = None
@@ -49,6 +53,7 @@ class Engineer:
     def _on_state_event(self, kind: str, payload: dict[str, Any]) -> None:
         if kind == "session_start":
             self._radio_check_done = False
+            self._assists = None
             self._safety_car = 0
             self._position = None
             self._invalid_called_lap = None
@@ -64,7 +69,15 @@ class Engineer:
         """Call after every packet: checks things that change gradually."""
         s = self.state
         if not self._radio_check_done and s.session and s.status:
-            self._radio_check()
+            # The game applies your assists a few seconds after the session
+            # starts, so wait until you're moving and they've settled.
+            now = self.calls.clock()
+            assists = (s.status["traction_control"], s.status["anti_lock_brakes"])
+            moving = bool(s.telemetry) and s.telemetry["speed_kph"] > 5
+            if not moving or assists != self._assists:
+                self._assists, self._assists_since = assists, now
+            elif now - self._assists_since >= ASSISTS_SETTLE_S:
+                self._radio_check()
         if s.session:
             sc = s.session["safety_car_status"]
             if sc != self._safety_car:
@@ -166,8 +179,10 @@ class Engineer:
         self._buttons_held = mask
         names = {BUTTONS[b] for b in BUTTONS if pressed & b}
         if self.repeat_button in names:
+            self.calls.log(f"[button] {self.repeat_button}: repeat last call")
             self.calls.repeat_last()
         if self.status_button in names:
+            self.calls.log(f"[button] {self.status_button}: status update")
             self.calls.say(self.status_text(), P1, key="status")
 
     def status_text(self) -> str:
