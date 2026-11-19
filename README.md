@@ -15,7 +15,7 @@ git clone https://github.com/matt-simons/F1-race-engineer.git
 cd F1-race-engineer
 ./scripts/setup-linux.sh
 ```
-This makes a private Python environment in `.venv` (nothing is installed system-wide, so it's fine on Bazzite's read-only system), installs the free Piper voice, downloads a British male voice (`en_GB-alan-medium`, ~60 MB) into `voices/`, and says a test phrase. Sound plays through PipeWire to your default output, the same place as the game audio.
+This makes a private Python environment in `.venv` (if your system Python is newer than 3.13, as on current Bazzite, it uses [uv](https://docs.astral.sh/uv/) to fetch Python 3.12, because Piper's onnxruntime doesn't support newer versions yet) (nothing is installed system-wide, so it's fine on Bazzite's read-only system), installs the free Piper voice, downloads a British male voice (`en_GB-alan-medium`, ~60 MB) into `voices/`, and says a test phrase. Sound plays through PipeWire to your default output, the same place as the game audio.
 
 Then start it with `./engineer.sh`, before or after launching the game.
 
