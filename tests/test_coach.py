@@ -143,8 +143,8 @@ class TestGuard(unittest.TestCase):
             self.assertTrue(coach.on)  # a bad reply isn't an API failure
 
     def test_rejected_reply_gets_one_retry_with_feedback(self):
-        client = FakeClient({"say": True, "text": "Hamilton's quicker in sector two, he gets "
-                                                  "the exit right."},
+        client = FakeClient({"say": True, "text": "Hamilton's quicker in sector two, he "
+                                                  "brakes later into Turn 3."},
                             {"say": True, "text": "Hamilton's quicker in sector two, "
                                                   "nine tenths. Match the exit there."})
         calls, coach = rig(client)
@@ -154,7 +154,7 @@ class TestGuard(unittest.TestCase):
                          "Hamilton's quicker in sector two, nine tenths. Match the exit there.")
         retry = client.messages.requests[1]["messages"]
         self.assertEqual([m["role"] for m in retry], ["user", "assistant", "user"])
-        self.assertIn("he/she", retry[-1]["content"])
+        self.assertIn("Turn 3", retry[-1]["content"])
 
     def test_instructions_for_where_the_car_is_now_are_caught(self):
         from f1engineer.coach import unsupported
@@ -172,12 +172,10 @@ class TestGuard(unittest.TestCase):
                   valid=lambda: False)  # position changed while Haiku was answering
         self.assertEqual(queued(calls), [])
 
-    def test_pronouns_rewritten_not_rejected(self):
-        from f1engineer.coach import neutral_pronouns
-        self.assertEqual(neutral_pronouns("Piastri 0.1 behind, so keep your head on him."),
-                         "Piastri 0.1 behind, so keep your head on them.")
-        self.assertEqual(neutral_pronouns("He's closing, hold his car up."),
-                         "They're closing, hold their car up.")
+    def test_he_and_him_are_fine(self):
+        from f1engineer.coach import unsupported
+        self.assertEqual(unsupported("Piastri 0.1 behind, he's quicker in sector three. "
+                                     "Keep your head on him.", "0.1"), [])
 
     def test_self_correction_is_caught(self):
         from f1engineer.coach import unsupported
@@ -206,7 +204,6 @@ class TestGuard(unittest.TestCase):
                           "draft": "Hamilton 2.2 ahead. Gap behind 0.5."})
         cases = {
             "Lovely start. You're third now, keep that momentum into turn one.": "Turn 1",
-            "Hamilton's quicker in sector two, so that's where he's finding time.": "he/she",
             "Hamilton two and a half up the road.": "an approximate number",
             "Lap four, not your best this time. The lock-up and wheelspin cost you four "
             "tenths; brake a touch later and squeeze the throttle gently out. One lap to "

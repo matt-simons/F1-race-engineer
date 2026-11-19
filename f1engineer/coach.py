@@ -66,7 +66,7 @@ more, but never contradict the draft.
 where the car is when it's heard. Don't give instructions for "the next corner", "the \
 first braking zone" or anything "coming up"; advice is for next time round. Only \
 mention a corner or sector the facts name.
-- Other drivers: their names or "the car ahead". Never he or she.
+- Other drivers: use their names; "he" and "him" are fine (the grid is all men).
 - Never talk about yourself, the draft or the facts, and never apologise: every word \
 goes straight to the driver's headset.
 - No claims about the driver's career, history or what will happen (no "debut", "first \
@@ -140,29 +140,12 @@ class _Unsupported(Exception):
     pass
 
 
-_PRONOUNS = [(r"\bhe's\b", "they're"), (r"\bshe's\b", "they're"), (r"\bhe is\b", "they are"),
-             (r"\bshe is\b", "they are"), (r"\bhe has\b", "they have"),
-             (r"\bshe has\b", "they have"), (r"\bhim\b", "them"), (r"\bhis\b", "their"),
-             (r"\bhers\b", "theirs")]
-
-
-def neutral_pronouns(text: str) -> str:
-    """Rewrite the common forms ('hold him off', "he's closing") so a good
-    reply isn't thrown away for them; a bare he/she is left for the check."""
-    for pattern, repl in _PRONOUNS:
-        text = re.sub(pattern, lambda m: repl.capitalize() if m.group(0)[0].isupper() else repl,
-                      text, flags=re.I)
-    return text
-
-
 def unsupported(reply: str, source: str) -> list[str]:
     """Corner names and decimal numbers in the reply that the facts and draft
     don't contain: likely made up, so the call falls back to the draft."""
     bad = []
     if len(reply.split()) > MAX_WORDS:
         bad.append(f"{len(reply.split())} words")
-    if re.search(r"\b(he|she|him|her|his|hers)\b", reply, re.I):
-        bad.append("he/she")
     if re.search(r"\b(and a half|about|roughly|around|nearly)\b", reply, re.I):
         bad.append("an approximate number")
     if re.search(r"\b(sorry|let me|draft|the facts|json|as an ai|i think|apolog)", reply, re.I):
@@ -295,7 +278,7 @@ class Coach:
                     self.log(f"[coach] chose to stay quiet ({time.monotonic() - t0:.1f} s)")
                     self._failures_in_a_row = 0
                     return
-                reply = neutral_pronouns(out.get("text", "").strip())
+                reply = out.get("text", "").strip()
                 bad = unsupported(reply, source) if reply else ["an empty reply"]
                 if not bad:
                     text = reply
@@ -306,8 +289,8 @@ class Coach:
                              {"role": "user", "content":
                               f"That can't go on the radio: {', '.join(bad)}. Say it again "
                               f"following the rules: 25 words at most, numbers as digits "
-                              f"copied from the facts, only corners the facts name, no he or "
-                              f"she, nothing about yourself."}]
+                              f"copied from the facts, only corners the facts name, nothing "
+                              f"about yourself."}]
             self._failures_in_a_row = 0
         except Exception as e:
             self.failures += 1

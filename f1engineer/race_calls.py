@@ -41,7 +41,7 @@ GAINED_PAST = itertools.cycle(["P{p}, past {who}.", "Nice move on {who}. P{p}.",
                                "Got {who}. P{p}.", "That's {who} done. P{p}."])
 LOST = itertools.cycle(["Down to P{p}.", "P{p}. Keep your head.", "Lost one, P{p}."])
 LOST_TO = itertools.cycle(["{who}'s through, P{p}.", "Lost one to {who}. P{p}.",
-                           "P{p}, {who} got by. Stay with them."])
+                           "P{p}, {who} got by. Stay with him."])
 
 
 def _name(raw: str) -> str:
@@ -242,7 +242,7 @@ class RaceCalls:
             i = max(range(3), key=lambda k: d[k])
             if d[i] >= SECTOR_WORTH_S:
                 rest = [d[k] for k in range(3) if k != i]
-                tail = " You're matching them elsewhere." if all(abs(x) < 0.15 for x in rest) \
+                tail = " You're matching him elsewhere." if all(abs(x) < 0.15 for x in rest) \
                     else ""
                 return (f"{ahead['name']}'s quicker in sector {SECTOR_WORDS[i]}, "
                         f"{speech.delta(d[i])}.{tail}")
@@ -341,7 +341,7 @@ class RaceCalls:
             elif trend is not None and trend > 0.1:
                 text += f", you're catching, {speech.delta(trend)} a lap"
             elif trend is not None and trend < -0.1:
-                text += f", pulling away, {speech.delta(-trend)} a lap"
+                text += f", he's pulling away, {speech.delta(-trend)} a lap"
             out.append(text + ".")
         behind = next((c for c in cars if c["car_position"] == pos + 1 and c["result_status"] == 2),
                       None)
@@ -351,7 +351,7 @@ class RaceCalls:
             behind_idx = cars.index(behind)
             trend = self._trend("behind", s.driver_name(behind_idx), gap)
             if trend is not None and trend > 0.1:
-                text += f", closing, {speech.delta(trend)} a lap"
+                text += f", he's closing, {speech.delta(trend)} a lap"
             out.append(text + ".")
         return " ".join(out)
 

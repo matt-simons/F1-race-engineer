@@ -108,7 +108,7 @@ class TestLaps(unittest.TestCase):
         self.rig.calls.queue.clear()
         self.cross(2, 94972, ahead_ms=1400)
         self.assertEqual(said(self.rig, "lap_time"),
-                         ["1 35.0. Car ahead 1.4 ahead, pulling away, five tenths a lap."])
+                         ["1 35.0. Car ahead 1.4 ahead, he's pulling away, five tenths a lap."])
 
     def test_fastest_lap_said_once_with_the_time(self):
         self.cross(1, 102074, ahead_ms=1400)
