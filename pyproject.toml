@@ -14,3 +14,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["f1engineer"]
+
+[tool.setuptools.package-data]
+f1engineer = ["tracks/*.json", "tracks/NOTICE"]
