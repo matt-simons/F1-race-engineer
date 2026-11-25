@@ -95,7 +95,8 @@ python -m f1engineer.simulate
 ## When the engineer talks
 | Priority | Examples | When |
 |---|---|---|
-| P1 urgent | Safety car, red flag, penalty, button answers | Straight away, cuts off anything less urgent |
+| P0 flags | Safety car, green flag, red flag, "give the place back" | First in the queue, cuts off anything else |
+| P1 urgent | Penalty, damage, spin, button answers | Straight away, cuts off P2 and P3 |
 | P2 info | Lap time, position, track limits, DRS | On a straight with time to finish before the next braking zone |
 | P3 coaching | Lock-ups, wheelspin, tyre temps | Same as P2, plus a per-lap limit. Never in qualifying: the in-lap debrief lists them |
 
@@ -218,6 +219,12 @@ Every live session writes `recordings/session_….log` with each call, and for c
   - where the car ahead is quicker ("Hamilton's quicker in sector two, nine tenths."), or where the car close behind is quicker ("…That's where to defend.")
 - **Lock-ups:** single small ones are kept for the debrief. A repeat at the same corner, a big one, or the same wheel locking 3 times is a pattern call with your brake bias: "Front right's locked 3 times now… Bias is 63, try a couple of clicks back."
 - **Position calls:** they name the car, e.g. "P3, past Stroll." or "Stroll's through, P4."
+- **Lock-up patterns:** at most twice per wheel per session, 90 s apart. Bias advice is given once; if you've already moved the bias, the next call is about the braking instead.
+- **Behind the safety car:** no position "moves". Passing a car on track gets "Safety car! Give the place back to Magnussen." straight away (dropped if you already have; fine if the car pitted or was crawling). Closing fast on the queue gets "Easy, you're closing fast on…", once a lap. No lap times, gaps or coaching on safety car laps; "P18 for the restart, Magnussen ahead." at the green flag.
+- **Pit stops:** nothing while you're in the pit lane, then "Out in P18, Magnussen ahead."
+- **Penalties say why:** "Stop-go penalty, for the collision with Magnussen. Box to serve it."
+- **Late damage:** a lost front wing with fewer than 3 laps left is "Stay out, bring it home.", not a stop.
+- **Flashbacks** clear the queue (the penalty or damage it was about may not have happened now), and that lap isn't used for comparisons. Safety car, pit and spin laps aren't either.
 
 ### Corners
 Calls name the corner where it matters, e.g. "That lap's gone, a second down in Turn 2", meaning the corner where the most time went, not where the delta happened to cross a second. Corner maps for 28 tracks come from [Pits n' Giggles](https://github.com/ashwin-nat/pits-n-giggles) (MIT License, see `f1engineer/tracks/NOTICE`).

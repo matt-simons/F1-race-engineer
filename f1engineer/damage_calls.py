@@ -42,6 +42,7 @@ PUNCTURE_DROP_PSI = 5.0
 PUNCTURE_MIN_PSI = 14.0
 PUNCTURE_HOLD_S = 2.0
 MINOR_PCT = 10           # under this a wing is "a bit of damage, we can live with it"
+BOX_MIN_LAPS_LEFT = 3  # fewer laps left than this: not worth a stop
 HEAVY_WING_PCT = 30      # from here a front wing needs changing
 AERO_LOSS_PCT = 10       # floor / diffuser / sidepod damage you'll feel
 MECHANICAL_STEP_PCT = 5  # gearbox / engine damage going up by this much is worth a call
@@ -232,6 +233,13 @@ class DamageCalls:
         if in_pits and any(before[k] > 0 for k in wings) and all(snap[k] == 0 for k in wings):
             self.calls.say("New nose fitted.", P2, key="nose", expires_s=30)
 
+    def _race_laps_left(self) -> int | None:
+        """Full laps after this one, in a race."""
+        s = self.state
+        if self.mode != "race" or not s.lap or not s.session or not s.session.get("total_laps"):
+            return None
+        return max(0, s.session["total_laps"] - s.lap["current_lap_num"])
+
     def _name(self, idx: int) -> str:
         raw = self.state.driver_name(idx)
         return raw.title() if raw.isupper() else raw
@@ -262,7 +270,14 @@ class DamageCalls:
                 fix = {"race": "Box this lap, new nose.",
                        "qualifying": "Bring it in, new nose.",
                        }.get(mode, "Box, we'll change the nose.")
-                parts.append(f"Front wing damage, {side}, {worst} percent. {fix}")
+                left = self._race_laps_left()
+                if left is not None and left < BOX_MIN_LAPS_LEFT:
+                    # A stop costs more than limping round (real Las Vegas: wing
+                    # gone on lap 12 of 13, P4, Albon 0.9 behind).
+                    fix = "Stay out, bring it home." if left else "Bring it home."
+                what = "We've lost the front wing." if worst >= 90 else \
+                    f"Front wing damage, {side}, {worst} percent."
+                parts.append(f"{what} {fix}")
             elif worst >= MINOR_PCT:
                 lap_gone = True
                 parts.append(f"Front wing damage, {side}, {worst} percent. "

@@ -53,6 +53,9 @@ WEAR_MILESTONES = (40, 60, 75)
 FUEL_SHORT_LAPS = -0.3
 BATTERY_LOW_PCT = 10
 PATTERN_LOCKS = 3         # a wheel locking this often (across corners) is a pattern worth a call
+PATTERN_CALLS_MAX = 2     # per wheel per session; after that it's in the debriefs
+PATTERN_COOLDOWN_S = 90.0 # between pattern calls, either wheel
+BIAS_MOVED = 2            # bias moved this much since the last call: you've tried it
 WHEELS = ("rear left", "rear right", "front left", "front right")  # game order RL RR FL FR
 
 
@@ -109,6 +112,9 @@ class RulesEngine:
         self._wear_prev: tuple | None = None
         self._lock_counts: dict[int, int] = {}
         self._pattern_said: dict[int, int] = {}
+        self._pattern_calls: dict[int, int] = {}
+        self._pattern_bias: dict[int, int] = {}
+        self._last_pattern_call = -1e9
 
     # -- helpers -----------------------------------------------------------------
     @property
@@ -122,6 +128,10 @@ class RulesEngine:
     def _on_track(self) -> bool:
         lap = self.state.lap
         return bool(lap) and lap["driver_status"] != 0 and lap["pit_status"] == 0
+
+    def _under_sc(self) -> bool:
+        s = self.state.session
+        return bool(s) and s.get("safety_car_status") in (1, 2)
 
     def _track_pos(self) -> float:
         """Lap distance, with the out-lap's negative distance wrapped round."""
@@ -200,6 +210,8 @@ class RulesEngine:
                 self._coach(inc)
 
     def _coach(self, inc: Incident) -> None:
+        if self._under_sc():
+            return  # cold tyres behind the safety car: not a driving lesson
         where = inc.corner
         n = 1
         if where:
@@ -240,7 +252,12 @@ class RulesEngine:
             n = self._lock_counts[w] = self._lock_counts.get(w, 0) + 1
             if n >= PATTERN_LOCKS and n >= self._pattern_said.get(w, 0) + PATTERN_LOCKS:
                 self._pattern_said[w] = n
-                if self.mode != "qualifying" and not self.calls.opening:
+                now = self.calls.clock()
+                if self.mode != "qualifying" and not self.calls.opening \
+                        and self._pattern_calls.get(w, 0) < PATTERN_CALLS_MAX \
+                        and now - self._last_pattern_call >= PATTERN_COOLDOWN_S:
+                    self._pattern_calls[w] = self._pattern_calls.get(w, 0) + 1
+                    self._last_pattern_call = now
                     self._say_pattern(w, n)
                 said = True
         return said
@@ -258,14 +275,35 @@ class RulesEngine:
         if corners:
             text += ", " + self.summary_corners(corners[:3])
         text += "."
-        if bias is not None and not abs_on:
+        # Real Las Vegas weekend: told "two clicks back" four times as the
+        # bias went 63, 61, 59, with the fronts still locking. Once you've
+        # moved it, it's the braking, not the bias.
+        before = self._pattern_bias.get(wheel)
+        moved = before is not None and bias is not None and \
+            (before - bias if front else bias - before) >= BIAS_MOVED
+        repeat = wheel in self._pattern_bias  # bias advice already given for this wheel
+        if bias is not None and not abs_on and not moved and not repeat:
             direction = "back" if front else "forward"
             text += f" Bias is {bias}, try a couple of clicks {direction}."
-        text += " And ease the first squeeze on the brake." if front else \
-            " And less brake as you turn in."
+            text += " And ease the first squeeze on the brake." if front else \
+                " And less brake as you turn in."
+        elif moved:
+            text += f" Bias is {bias} now, so it's the braking: brake a touch earlier, " \
+                    "and squeeze it on." if front else \
+                f" Bias is {bias} now, so it's the braking: less brake as you turn in."
+        else:
+            text += " Ease the first squeeze on the brake." if front else \
+                " Less brake as you turn in."
+            if repeat:
+                text = text.replace("'s locked ", "'s still locking, ", 1)
+        if bias is not None:
+            self._pattern_bias.setdefault(wheel, bias)
         facts = {"wheel": WHEELS[wheel], "lock_ups_this_session": n, "corners": corners,
                  "front_brake_bias_pct": bias, "abs": abs_on,
                  "advice_basis": "more front bias locks the fronts sooner; less locks the rears"}
+        if moved:
+            facts["bias_already_moved_from"] = before
+            facts["advice_basis"] = "bias already moved; don't suggest moving it again, it's technique"
         coach = getattr(self, "coach", None)
         if coach is not None:
             coach.say("lockup_pattern", facts, text, P2, key="lock_pattern", expires_s=45)

@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import speech
-from .calls import P1, P2, P3, CallManager
+from .calls import P0, P1, P2, P3, CallManager
 from .state import SessionState
 from .coach import Coach
 from .damage_calls import DamageCalls
@@ -47,9 +47,23 @@ REJOIN_GAP_S = 3.5
 TRACK_LIMIT_INFRINGEMENTS = {7, 25, 26, 27, 28, 29}
 ORDINALS = {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth"}
 
-PENALTY_TYPES = {0: "Drive-through penalty.", 1: "Stop-go penalty.", 2: "Grid penalty.",
-                 5: "That's a warning.", 6: "We've been disqualified.",
-                 17: "That's a black and white flag. Careful."}
+PENALTY_TYPES = {0: "Drive-through penalty", 1: "Stop-go penalty", 2: "Grid penalty",
+                 5: "That's a warning", 6: "We've been disqualified",
+                 17: "That's a black and white flag. Careful"}
+# Why, as an engineer says it. {who} is the other car. From the F1 23 UDP
+# spec; real Las Vegas race: two stop-gos for collisions, a warning each for
+# contact with Sainz and Stroll, 3 s for too many warnings.
+INFRINGEMENTS = {
+    3: "for the collision with {who}", 4: "for contact with {who}",
+    5: "for not giving the place back to {who}", 6: "for not giving the places back",
+    7: "for gaining time off track", 8: "for passing {who} off track",
+    9: "for passing off track", 11: "for ignoring blue flags", 12: "for ignoring yellow flags",
+    17: "for speeding in the pit lane", 21: "for too many warnings",
+    34: "for a jump start", 35: "for hitting the safety car",
+    36: "for overtaking under the safety car", 37: "for going too fast under the safety car",
+    38: "for going too fast under the VSC", 43: "for falling too far behind the safety car",
+}
+SERVE = {0: " Box to serve it.", 1: " Box to serve it."}
 
 
 class Engineer:
@@ -95,6 +109,8 @@ class Engineer:
             self._spinning = False
             self._spin_at = -1e9
             self._track_limit_warnings = 0
+            self.calls.dirty_laps.clear()
+            self.calls.muted = False
             self.timing.reset()
             self.damage.reset()
             self.rules.reset()
@@ -132,6 +148,10 @@ class Engineer:
         if s.lap:
             lap = s.lap
             n = lap["current_lap_num"]
+            # Not a lap to learn from. Pit laps only in a race: in practice and
+            # qualifying the out-lap shares its number with the first flying lap.
+            if self._safety_car in (1, 2) or (race and lap["pit_status"] != 0):
+                self.calls.dirty_laps.add(n)
             if lap["current_lap_invalid"] and self._invalid_called_lap != n \
                     and lap["driver_status"] in (1, 4):
                 self._invalid_called_lap = n
@@ -153,9 +173,10 @@ class Engineer:
                     and now - self._spin_at > REJOIN_WATCH_S:
                 self._spinning = True
                 self._spin_at = now
+                self.calls.dirty_laps.add(lap["current_lap_num"])
                 if lap["driver_status"] == 1:
                     self.calls.lost_laps.add(lap["current_lap_num"])
-        elif slip is None or slip < SPIN_SETTLED_DEG:
+        elif slip is None or slip < SPIN_SETTLED_DEG or t["speed_kph"] < 5:
             # Talk once it's over, not mid-spin.
             self._spinning = False
             lost = self.calls.mode == "qualifying" and lap["driver_status"] == 1
@@ -195,6 +216,8 @@ class Engineer:
             if self.calls.mode == "race":
                 out["position"] = s.lap["car_position"]
                 out["total_laps"] = (s.session or {}).get("total_laps")
+            if self._safety_car in (1, 2):
+                out["safety_car"] = "virtual" if self._safety_car == 2 else "full: no overtaking, no pushing"
         if s.status:
             out["assists"] = {"traction_control": s.status["traction_control_name"],
                               "abs": bool(s.status["anti_lock_brakes"])}
@@ -222,10 +245,14 @@ class Engineer:
         session = speech.SESSION_SPOKEN.get(ss["session_type_name"], "the session")
         tc = st["traction_control_name"]
         abs_ = "on" if st["anti_lock_brakes"] else "off"
+        quali = self.calls.mode == "qualifying"
+        # One-shot qualifying starts you on the flying lap: no radio check
+        # after it (real Las Vegas: "Radio check... Let's go." once the lap was done).
         self.calls.say(f"Radio check. {ss['track_name']}, {session}."
                        f"{self.timing.radio_check_extra()} "
                        f"Traction control {tc}, ABS {abs_}. Let's go.",
-                       P2, key="radio_check", expires_s=120)
+                       P2, key="radio_check", expires_s=120,
+                       valid=lambda: not (quali and self.calls.on_push_lap()))
 
     def _lap_complete(self, lap) -> None:
         if self.calls.mode == "race":
@@ -240,7 +267,7 @@ class Engineer:
         if not lap.lap_time_ms:
             return
         # Spun or abandoned laps aren't a fair comparison ("12 seconds quicker").
-        lost = self.calls.lost_laps
+        lost = self.calls.lost_laps | self.calls.dirty_laps
         others = [l for l in self.state.laps.values()
                   if l is not lap and l.lap_time_ms and not l.invalid and l.lap_num not in lost]
         prev_best = min((l.lap_time_ms for l in others), default=None)
@@ -267,11 +294,13 @@ class Engineer:
 
     def _safety_car_change(self, old: int, new: int) -> None:
         if new == 1:
-            self.calls.say("Safety car, safety car. No overtaking.", P1, key="sc")
+            self.calls.say("Safety car, safety car. No overtaking.", P0, key="sc")
         elif new == 2:
-            self.calls.say("Virtual safety car. Watch your delta.", P1, key="sc")
+            self.calls.say("Virtual safety car. Watch your delta.", P0, key="sc")
         elif new == 0 and old in (1, 2):
-            self.calls.say("Green flag, green flag. Back to racing.", P1, key="sc")
+            self.calls.say("Green flag, green flag. Back to racing.", P0, key="sc")
+        if self.calls.mode == "race":
+            self.race.on_safety_car(new)
 
     def _event(self, e: dict[str, Any]) -> None:
         self.damage.on_event(e)
@@ -280,21 +309,56 @@ class Engineer:
         code = e["code"]
         me = self.state.player_idx
         if code == "PENA" and e.get("vehicle_idx") == me:
-            ptype = e.get("penalty_type")
-            if ptype == 4 and e.get("time_s"):
-                text = f"{e['time_s']} second penalty."
-            elif ptype == 5 and e.get("infringement_type") in TRACK_LIMIT_INFRINGEMENTS:
-                self._track_limit_warnings += 1
-                n = self._track_limit_warnings
-                text = f"That's your {ORDINALS.get(n, f'number {n}')} track limits warning."
-            else:
-                text = PENALTY_TYPES.get(ptype)
+            text = self.penalty_text(e)
             if text:
-                self.calls.say(text, P1 if ptype != 5 else P2, key="penalty")
+                self.calls.say(text, P1 if e.get("penalty_type") != 5 else P2, key="penalty")
         elif code == "RDFL":
-            self.calls.say("Red flag, red flag. Session stopped.", P1, key="red_flag")
+            self.calls.say("Red flag, red flag. Session stopped.", P0, key="red_flag")
+        elif code == "FLBK":
+            self._flashback()
+        elif code == "SEND":
+            # Session over (finished, or retired from practice): whatever's
+            # still queued is moot. Real: "11 minutes left, time for 2 more
+            # runs" after the car was retired and the session had ended.
+            self.calls.flush(keep=("result",))
+            self.calls.muted = True
         elif code == "DRSE" and self.calls.mode == "race":
             self.calls.say("DRS enabled.", P2, key="drs")
+
+    def _flashback(self) -> None:
+        """The game rewound: queued calls may be about things that never
+        happened now (a penalty, damage), and this lap isn't a clean one."""
+        self.calls.flush(keep=("status", "repeat", "sc"))
+        if self.state.lap:
+            self.calls.dirty_laps.add(self.state.lap["current_lap_num"])
+        self._spinning = False
+        self._spin_at = -1e9
+        self.calls.log("[engineer] flashback: queue cleared")
+        if self.calls.mode == "race":
+            self.race.on_flashback()
+
+    def penalty_text(self, e: dict[str, Any]) -> str | None:
+        ptype, inf = e.get("penalty_type"), e.get("infringement_type")
+        other = e.get("other_vehicle_idx")
+        if ptype == 5 and inf in TRACK_LIMIT_INFRINGEMENTS:
+            self._track_limit_warnings += 1
+            n = self._track_limit_warnings
+            return f"That's your {ORDINALS.get(n, f'number {n}')} track limits warning."
+        if ptype == 4 and e.get("time_s") and e["time_s"] != 255:
+            text = f"{e['time_s']} second penalty"
+        else:
+            text = PENALTY_TYPES.get(ptype)
+        if not text:
+            return None
+        reason = INFRINGEMENTS.get(inf)
+        if reason and "{who}" in reason:
+            n = len(self.state.participants["cars"]) if self.state.participants else 0
+            if other is None or other == 255 or other >= n:
+                reason = None
+            else:
+                raw = self.state.driver_name(other)
+                reason = reason.format(who=raw.title() if raw.isupper() else raw)
+        return f"{text}{', ' + reason if reason else ''}.{SERVE.get(ptype, '')}"
 
     # -- push-to-talk ------------------------------------------------------
     def _button(self, mask: int) -> None:

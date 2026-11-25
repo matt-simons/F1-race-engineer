@@ -1,6 +1,10 @@
 """The call manager decides what the engineer says, and when.
 
 Priorities:
+  P0  flags and race control (safety car, red flag, give a place back). Jumps
+      every queue, cuts off anything else, and is never lost behind other
+      urgent calls (real Las Vegas race: "Safety car" waited behind damage
+      and spin calls on lap 1 and expired unsaid).
   P1  urgent (lock-up, safety car, penalty, anything you asked for).
       Spoken straight away; can cut off a P2/P3 call mid-sentence.
   P2  race info (lap time, position, flags). Waits for a quiet moment.
@@ -29,9 +33,12 @@ from typing import Callable
 from .state import LapTrace, SessionState
 from .voice import Player, Voice, estimate_duration, wav_duration
 
-P1, P2, P3 = 1, 2, 3
+P0, P1, P2, P3 = 0, 1, 2, 3
 
-DEFAULT_EXPIRY = {P1: 6.0, P2: 25.0, P3: 60.0}
+DEFAULT_EXPIRY = {P0: 12.0, P1: 6.0, P2: 25.0, P3: 60.0}
+# A call cut off by an urgent one is said again only this soon after; later
+# it's out of date (real: a corner tip replayed 37 s after it was cut off).
+REQUEUE_EXPIRY_S = 8.0
 
 # Coaching calls allowed per lap, by mode.
 P3_BUDGET = {"practice": 3, "qualifying": 0, "race": 1}
@@ -191,6 +198,11 @@ class CallManager:
         self.lost_laps: set[int] = set()
         self.opening = False  # race start: urgent calls only, until the opening corners are done  # push laps that are gone, so the radio can open
         self.history: list[tuple[float, Call]] = []
+        # Laps that aren't a fair comparison for lap analysis or "your best":
+        # safety car, pit stop, spin, flashback. Unlike lost_laps this doesn't
+        # open the radio on a qualifying push lap.
+        self.dirty_laps: set[int] = set()
+        self.muted = False  # session over: nothing more to say
         self._seq = 0
         self._lock = threading.RLock()
         self._threaded = threaded
@@ -212,6 +224,8 @@ class CallManager:
         with self._lock:
             if key and cooldown_s and now - self.last_spoken.get(key, -1e9) < cooldown_s:
                 return None
+            if self.muted and priority != P0 and key != "result":
+                return None
             if key:
                 self.queue = [c for c in self.queue if c.key != key]
             self._seq += 1
@@ -223,6 +237,11 @@ class CallManager:
         else:
             self._render(call)
         return call
+
+    def flush(self, keep: tuple[str, ...] = ()) -> None:
+        """Drop everything queued (e.g. a flashback undid what it was about)."""
+        with self._lock:
+            self.queue = [c for c in self.queue if c.key in keep]
 
     def cancel(self, key: str) -> None:
         """Drop queued calls with this key (e.g. they've gone out of date)."""
@@ -275,7 +294,7 @@ class CallManager:
             time.sleep(0.05)
 
     def _allowed(self, call: Call, now: float) -> bool:
-        if call.priority == P1:
+        if call.priority <= P1:
             return True
         if self.opening:
             return False
@@ -302,8 +321,9 @@ class CallManager:
             ready = sorted((c for c in self.queue if c.ready), key=lambda c: (c.priority, c.seq))
             if now < self.speaking_until:
                 cur = self.current
-                urgent = next((c for c in ready if c.priority == P1), None)
-                if urgent and cur and cur.priority > P1:
+                urgent = next((c for c in ready if c.priority <= P1), None)
+                if urgent and cur and cur.priority > urgent.priority \
+                        and (cur.priority > P1 or urgent.priority == P0):
                     self.player.stop()
                     self.log(f"[engineer] (cut off) {cur.text}")
                     played = now - (self.speaking_until - cur.duration - 0.25)
@@ -311,6 +331,7 @@ class CallManager:
                         # Say it again once the urgent call is done.
                         cur.requeued = True
                         cur.created = now
+                        cur.expires_s = min(cur.expires_s or REQUEUE_EXPIRY_S, REQUEUE_EXPIRY_S)
                         self.queue.append(cur)
                     return self._play(urgent, now)
                 return None

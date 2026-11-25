@@ -83,7 +83,7 @@ class TimingCalls:
     def _timed_session(self) -> bool:
         s = self.state.session
         return bool(s) and self.mode in ("practice", "qualifying") \
-            and s["session_type_name"] != "time_trial"
+            and s["session_type_name"] not in ("time_trial", "one_shot_qualifying")
 
     def _ref_lap_s(self) -> float:
         best = self.state.best_lap()

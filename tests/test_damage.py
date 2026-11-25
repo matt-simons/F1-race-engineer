@@ -58,6 +58,15 @@ class TestDamage(unittest.TestCase):
         self.assertEqual(calls(self.rig), [
             ("Front wing damage, left side, 34 percent. Box this lap, new nose.", P1)])
 
+    def test_wing_gone_with_a_lap_to_go_stays_out(self):
+        # Real Las Vegas: wing off on lap 12 of 13, P4, Albon 0.9 behind.
+        self.rig.state.session["total_laps"] = 13
+        self.rig.drive(lap=12, status=4)
+        damage(self.rig, front_left_wing=100, front_right_wing=100)
+        self.rig.t += 3.1
+        self.rig.drive(lap=12, status=4)
+        self.assertEqual(calls(self.rig), [("We've lost the front wing. Stay out, bring it home.", P1)])
+
     def test_minor_front_wing(self):
         damage(self.rig, front_right_wing=4)
         self.settle()

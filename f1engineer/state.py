@@ -55,6 +55,7 @@ class SessionState:
         self.lap: dict[str, Any] | None = None           # player
         self.all_laps: list[dict[str, Any]] | None = None
         self.telemetry: dict[str, Any] | None = None     # player
+        self.all_telemetry: list[dict[str, Any]] | None = None
         self.status: dict[str, Any] | None = None        # player
         self.damage: dict[str, Any] | None = None        # player
         self.motion: dict[str, Any] | None = None        # player
@@ -107,6 +108,7 @@ class SessionState:
             self._on_lap_data(body["cars"])
         elif pid == P.PACKET_CAR_TELEMETRY:
             self.telemetry = body["cars"][i]
+            self.all_telemetry = body["cars"]
             self._append_sample()
         elif pid == P.PACKET_CAR_STATUS:
             self.status = body["cars"][i]

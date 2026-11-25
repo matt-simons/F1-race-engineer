@@ -16,6 +16,15 @@ through the opening corners, then sums up. So:
     together with "fastest lap" if it is one.
   - Lap 1 (standing start) is never a "personal best" comparison.
   - When you cross the line at the end: result, places gained, fastest lap.
+
+Behind the safety car (real Las Vegas race, two safety cars): position
+changes aren't moves. Passing a car on track is a "give it back" call, said
+at once and dropped if you already have; cars dropping behind because they
+pit, and places lost while you're in the pits, aren't called at all ("Lost
+one to Stroll" and "Magnussen got by, stay with him" were said while the car
+sat in the pit box). Closing fast on the car ahead gets a warning: twice the
+queue slowed and the car ran into, or past, Magnussen. No lap comparison or
+rival sectors on a safety car lap ("carry more speed through sector one").
 """
 
 from __future__ import annotations
@@ -24,7 +33,7 @@ import itertools
 from typing import Any
 
 from . import speech
-from .calls import P1, P2, CallManager
+from .calls import P0, P1, P2, CallManager
 from .corners import sector_boundaries
 from .state import SessionState
 
@@ -34,6 +43,18 @@ SECTOR_WORDS = ("one", "two", "three")
 ADVICE_DELAY_S = 4.0    # session histories (everyone's sector times) arrive after the line
 POSITION_GAP_S = 10.0
 FINISHED = 3  # result_status
+ACTIVE = 2
+SC_PASS_SETTLE_S = 0.8   # under the safety car, a pass is called this quickly
+# Closing on the car ahead under the safety car: within this gap, this much
+# faster (about 29 km/h), and under 3 s from reaching it, off the brake. The
+# real race had that every 25-40 s behind the safety car (the queue bunches
+# into every braking zone), so it's said rarely: the point is to leave a gap.
+SC_CLOSE_GAP_M = 150
+SC_CLOSE_MPS = 8.0
+SC_CLOSE_TTC_S = 3.0
+SC_CLOSE_COOLDOWN_S = 45.0
+SC_CLOSE_MAX = 1          # per lap behind the safety car
+SC_CRAWLING_KPH = 60      # passing a car this slow under the safety car is fine
 
 GAINED = itertools.cycle(["P{p}. Nice move.", "Up to P{p}.", "That's P{p}. Good job.",
                           "P{p} now."])
@@ -69,7 +90,42 @@ class RaceCalls:
         self._fastest_lap_pending = False
         self._finished = False
         self._advice_due: tuple[float, dict | None, str | None] | None = None
+        self._sc = 0
+        self._in_pits = False
+        self._sc_laps: set[int] = set()
+        self._sc_close_calls: dict[int, int] = {}
+        self._ahead_of: dict[int, int] = {}   # car idx -> its position when we passed it
         self.calls.opening = False
+
+    # -- safety car / flashback hooks from the engineer ----------------------------
+    def on_safety_car(self, status: int) -> None:
+        was = self._under_sc()
+        self._sc = status
+        if was and not self._under_sc():
+            self._restart()
+
+    def _restart(self) -> None:
+        """Back to racing: where you are now, said once, instead of a
+        position call for the places that changed as cars pitted."""
+        lap = self.state.lap
+        if not lap or not self._opening_done:
+            return
+        pos = lap["car_position"]
+        self._said_pos = pos
+        self._pending_pos = None
+        self._last_pos_call = self.calls.clock()
+        ahead = self._car_at(pos - 1) if pos > 1 else None
+        who = f", {_name(self.state.driver_name(ahead))} ahead" if ahead is not None else ""
+        self.calls.say(f"P{pos} for the restart{who}.", P2, key="position", expires_s=15,
+                       valid=self._position_unchanged())
+
+    def on_flashback(self) -> None:
+        self._said_pos = None  # resync quietly: the rewind moved everyone
+        self._pending_pos = None
+        self._advice_due = None
+
+    def _under_sc(self) -> bool:
+        return self._sc in (1, 2)
 
     def _position_unchanged(self):
         """A check for the call queue: still true only while you hold the
@@ -115,8 +171,16 @@ class RaceCalls:
         if self.opening:
             self._check_opening_over(now)
             return
-        if self._opening_done:
+        if self._under_sc():
+            self._sc_laps.add(lap["current_lap_num"])
+        in_pits = lap["pit_status"] != 0
+        if self._in_pits and not in_pits and self._opening_done:
+            self._pit_exit(lap["car_position"], now)
+        self._in_pits = in_pits
+        if self._opening_done and not in_pits:
             self._track_position(lap["car_position"], now)
+        if self._under_sc() and not in_pits:
+            self._check_closing(now)
         if self._advice_due and now >= self._advice_due[0]:
             _, analysis, line = self._advice_due
             self._advice_due = None
@@ -161,8 +225,72 @@ class RaceCalls:
             text = f"Held position, P{pos}."
         else:
             text = f"Lost {-moved} at the start. P{pos}. Plenty of time."
-        self._say("race_start", {"grid": self.grid, "position": pos, "places_gained": moved},
-                  text, P2, key="position", expires_s=20)
+        facts = {"grid": self.grid, "position": pos, "places_gained": moved}
+        if self._under_sc():
+            text += " Safety car's out, so we'll bunch up."
+            facts["safety_car"] = "out: no overtaking"
+        self._say("race_start", facts, text, P2, key="position", expires_s=20)
+
+    def _pit_exit(self, pos: int, now: float) -> None:
+        """One call for the whole stop instead of every car that went by."""
+        self._said_pos = pos
+        self._pending_pos = None
+        self._last_pos_call = now
+        ahead = self._car_at(pos - 1) if pos > 1 else None
+        who = f", {_name(self.state.driver_name(ahead))} ahead" if ahead is not None else ""
+        self.calls.say(f"Out in P{pos}{who}.", P2, key="position", expires_s=15)
+
+    def _sc_pass(self, pos: int) -> None:
+        """Gained a place under the safety car. Fine if the car you passed
+        has pitted, stopped or retired; otherwise give it back, now."""
+        s = self.state
+        cars = s.all_laps or []
+        other = self._car_at(pos + 1)
+        if other is None or cars[other]["pit_status"] != 0:
+            return
+        t = s.all_telemetry
+        if t and t[other]["speed_kph"] < SC_CRAWLING_KPH:
+            return  # stopped or crawling (real: Sargeant at 53 km/h, retired 5 s later)
+        who = _name(s.driver_name(other))
+        me = s.player_idx
+
+        def still_ahead() -> bool:
+            c = s.all_laps
+            return bool(c) and self._under_sc() and c[me]["car_position"] < c[other]["car_position"] \
+                and c[other]["pit_status"] == 0 and c[other]["result_status"] == ACTIVE
+        self.calls.say(f"Safety car! Give the place back to {who}.", P0, key="sc_pass",
+                       expires_s=10, valid=still_ahead)
+
+    def _check_closing(self, now: float) -> None:
+        """Under the safety car the queue concertinas. Warn when you're
+        running into the back of it."""
+        s = self.state
+        cars, tel, lap = s.all_laps, s.all_telemetry, s.lap
+        track = s.session.get("track_length") or 0
+        if not cars or not tel or not track or tel[s.player_idx]["speed_kph"] < 60 \
+                or tel[s.player_idx]["brake"] > 0.2 or self._sc_close_calls.get(lap["current_lap_num"], 0) >= SC_CLOSE_MAX:
+            return
+        me = s.player_idx
+        mine = lap["lap_distance"]
+        best = None
+        for i, c in enumerate(cars):
+            if i == me or c["result_status"] != ACTIVE or c["pit_status"] != 0:
+                continue
+            gap = (c["lap_distance"] - mine) % track
+            if gap < SC_CLOSE_GAP_M and (best is None or gap < best[1]):
+                best = (i, gap)
+        if best is None:
+            return
+        i, gap = best
+        closing = (tel[me]["speed_kph"] - tel[i]["speed_kph"]) / 3.6
+        if closing >= SC_CLOSE_MPS and gap / closing < SC_CLOSE_TTC_S:
+            who = _name(s.driver_name(i))
+            text = f"Easy, you're closing fast on {who}. Leave a gap, the queue bunches up." \
+                if not self._sc_close_calls else f"Watch {who}, he's slowing."
+            if self.calls.say(text, P1, key="sc_close", expires_s=3,
+                              cooldown_s=SC_CLOSE_COOLDOWN_S):
+                n = lap["current_lap_num"]
+                self._sc_close_calls[n] = self._sc_close_calls.get(n, 0) + 1
 
     def _track_position(self, pos: int, now: float) -> None:
         if self._said_pos is None:
@@ -173,6 +301,16 @@ class RaceCalls:
             return
         if not self._pending_pos or self._pending_pos[0] != pos:
             self._pending_pos = (pos, now)
+            return
+        if self._under_sc():
+            # Not racing: no "nice move". A pass on track has to be given back.
+            if now - self._pending_pos[1] < SC_PASS_SETTLE_S:
+                return
+            gained = pos < self._said_pos
+            self._said_pos = pos
+            self._pending_pos = None
+            if gained:
+                self._sc_pass(pos)
             return
         settled = now - self._pending_pos[1] >= 2.0  # ignore flicker side by side
         if settled and now - self._last_pos_call >= POSITION_GAP_S:
@@ -187,7 +325,8 @@ class RaceCalls:
                 text = (next(GAINED_PAST) if gained else next(LOST_TO)).format(p=pos, who=who)
             else:
                 text = (next(GAINED) if gained else next(LOST)).format(p=pos)
-            self.calls.say(text, P2, key="position", expires_s=15)
+            self.calls.say(text, P2, key="position", expires_s=15,
+                           valid=self._position_unchanged())
 
     # -- rivals ------------------------------------------------------------------
     def _sectors(self, idx: int, lap_num: int) -> tuple[int, int, int] | None:
@@ -267,7 +406,12 @@ class RaceCalls:
         if not lap.lap_time_ms or self._finished:
             return
         s = self.state
-        lost = self.calls.lost_laps
+        if self._under_sc() or lap.lap_num in self._sc_laps:
+            # Behind the safety car: no lap time, gaps or advice. The green
+            # flag call says when it's racing again.
+            self._advice_due = None
+            return
+        lost = self.calls.lost_laps | self.calls.dirty_laps
         earlier = [l for n, l in s.laps.items()
                    if l is not lap and n != 1 and l.lap_time_ms and not l.invalid
                    and n not in lost]
@@ -292,6 +436,8 @@ class RaceCalls:
         if gaps:
             parts.append(gaps)
         rivals = self.rivals()
+        if lap.lap_num in self.calls.dirty_laps:
+            analysis = analysis_line = None  # pit stop or spin: nothing to learn from it
         if parts:
             facts = {"lap": lap.lap_num, "lap_time_ms": lap.lap_time_ms,
                      "best_before_ms": best_before, "fastest_lap_of_race": fastest,

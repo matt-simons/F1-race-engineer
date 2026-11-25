@@ -29,6 +29,10 @@ FULL_THROTTLE = 0.9
 BRAKE_LOOKBACK_M = 250
 BRAKE_GAP_M = 25       # coming off the brake briefly mid-corner is still one braking run
 LATE_BRAKE_M = 8       # brake point this much later/earlier is worth saying
+# More than this apart, the two laps' slowest points were in different parts
+# of a multi-turn complex, so the brake (or throttle) points aren't the same
+# zone. Real Las Vegas, Turns 1 to 4: "braked 203 metres later".
+MAX_POINT_DIFF_M = 60
 SLOWER_APEX_KPH = 5
 LATE_THROTTLE_M = 15
 WORTH_SAYING_S = 0.15  # a corner difference smaller than this isn't worth the radio
@@ -148,11 +152,11 @@ def compare(lap: LapTrace, ref: LapTrace, track_id: int,
                 d.min_speed, d.ref_min_speed = ma.speed_kph, mr.speed_kph
                 ba = _brake_point(a, s, e, ma.lap_distance)
                 br = _brake_point(r, s, e, mr.lap_distance)
-                if ba is not None and br is not None:
+                if ba is not None and br is not None and abs(ba - br) <= MAX_POINT_DIFF_M:
                     d.brake_m = ba - br
                 pa = _throttle_point(a, s, e, ma.lap_distance)
                 pr = _throttle_point(r, s, e, mr.lap_distance)
-                if pa is not None and pr is not None:
+                if pa is not None and pr is not None and abs(pa - pr) <= 1.5 * MAX_POINT_DIFF_M:
                     d.throttle_m = pa - pr
         for inc in incidents or []:
             if inc.lap == lap.lap_num and not inc.sideways and \
@@ -288,7 +292,7 @@ class LapAnalyst:
         self.last_facts: dict | None = None
 
     def _skip(self) -> set[int]:
-        skip = set(self.calls.lost_laps)
+        skip = set(self.calls.lost_laps) | set(getattr(self.calls, "dirty_laps", ()))
         if self.calls.mode == "race":
             skip.add(1)  # standing start
         return skip
