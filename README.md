@@ -116,6 +116,9 @@ python -m unittest discover -s tests -t .
 | `engineer.sh` | Linux launcher (terminal or Steam launch option) |
 | `scripts/setup-linux.sh` | One-off Linux setup |
 
+## Overlay (POC)
+[`overlay/`](overlay/) is a separate Electron app: an in-game overlay you show or hide with a hotkey (`Shift+F12`). So far it has one widget, a circuit map with numbered corners and your car's position. See [`overlay/README.md`](overlay/README.md).
+
 ## Roadmap
 1. ~~Telemetry in~~ ✅
 2. ~~Voice out + call queue + quiet zones + controller buttons~~ ✅
