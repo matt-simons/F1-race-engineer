@@ -3,6 +3,7 @@ without the game running.
 
     python -m f1engineer.simulate            send a fake 3-lap session to UDP 20777
     python -m f1engineer.simulate --file x   write it as a recording instead
+    python -m f1engineer.simulate --track-limits   lap 2 gets deleted for track limits
 """
 
 from __future__ import annotations
@@ -107,16 +108,19 @@ def session_history(h: bytes, car_idx=0, laps=()) -> bytes:
     return h + head + body + stints
 
 
-def fake_session(laps: int = 3, hz: int = 20, track_length: float = 2000.0):
+def fake_session(laps: int = 3, hz: int = 20, track_length: float = 2000.0,
+                 track_id: int = 7, track_limits_at: float | None = None):
     """Yield (session_time, datagram) for a short fake practice session on a
-    simple oval with two braking zones. Lap 2 has a front-left lock-up."""
+    simple oval with two braking zones. Lap 2 has a front-left lock-up, and
+    if track_limits_at is set (fraction of the lap) it is deleted there."""
     lap_time = 60.0
     frame = 0
     t = 0.0
     last_ms = 0
     done = []
     dt = 1.0 / hz
-    yield t, session(header(P.PACKET_SESSION, t, frame), track_length=int(track_length))
+    yield t, session(header(P.PACKET_SESSION, t, frame), track_id=track_id,
+                     track_length=int(track_length))
     yield t, participants(header(P.PACKET_PARTICIPANTS, t, frame))
     for lap in range(1, laps + 1):
         lt = 0.0
@@ -132,9 +136,10 @@ def fake_session(laps: int = 3, hz: int = 20, track_length: float = 2000.0):
             slip_fl = -0.35 if (lap == 2 and 0.21 < frac < 0.23) else 0.0
             ang = frac * 2 * math.pi
             pos = (math.cos(ang) * 300, 0.0, math.sin(ang) * 300)
+            invalid = int(track_limits_at is not None and lap == 2 and frac >= track_limits_at)
             for pkt in (
                 lap_data(header(P.PACKET_LAP_DATA, t, frame), lap, dist, int(lt * 1000), last_ms,
-                         sector=min(int(frac * 3), 2)),
+                         sector=min(int(frac * 3), 2), invalid=invalid),
                 car_telemetry(header(P.PACKET_CAR_TELEMETRY, t, frame), speed, throttle, steer, brake,
                               gear=4 if in_corner else 7),
                 motion(header(P.PACKET_MOTION, t, frame), pos, g_lat=2.5 if in_corner else 0.0,
@@ -150,7 +155,7 @@ def fake_session(laps: int = 3, hz: int = 20, track_length: float = 2000.0):
             t += dt
             lt += dt
         last_ms = int(lap_time * 1000) - lap * 150  # each lap a bit quicker
-        done.append((last_ms, True))
+        done.append((last_ms, not (track_limits_at is not None and lap == 2)))
         yield t, session_history(header(P.PACKET_SESSION_HISTORY, t, frame), laps=done)
         lap_time -= 0.15
     # One final lap-data packet so the last lap is closed off.
@@ -164,16 +169,21 @@ def main(argv=None) -> int:
     ap.add_argument("--port", type=int, default=20777)
     ap.add_argument("--laps", type=int, default=3)
     ap.add_argument("--speed", type=float, default=1.0, help="0 = as fast as possible")
+    ap.add_argument("--track", type=int, default=7, help="F1 23 track id (default 7, Silverstone)")
+    ap.add_argument("--track-limits", type=float, nargs="?", const=0.62, default=None,
+                    metavar="FRAC", help="delete lap 2 for track limits at this fraction "
+                    "of the lap (default 0.62)")
     args = ap.parse_args(argv)
+    kw = dict(track_id=args.track, track_limits_at=args.track_limits)
     if args.file:
         with Recorder(args.file) as rec:
-            for t, pkt in fake_session(args.laps):
+            for t, pkt in fake_session(args.laps, **kw):
                 rec.write(pkt, 1_700_000_000 + t)
         print(f"Wrote {rec.count} packets to {args.file}")
         return 0
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     start = time.monotonic()
-    for t, pkt in fake_session(args.laps):
+    for t, pkt in fake_session(args.laps, **kw):
         if args.speed > 0:
             delay = start + t / args.speed - time.monotonic()
             if delay > 0:

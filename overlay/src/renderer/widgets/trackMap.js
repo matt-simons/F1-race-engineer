@@ -17,12 +17,15 @@ export class TrackMapWidget {
     container.appendChild(this.svg);
     this.car = null;
     this.cumLen = [];
+    this.badges = new Map();   // corner number -> <g>
+    this.flashTimers = new Map();
   }
 
   setTrack(track) {
     if (this.track === track) return;
     this.track = track;
     this.svg.replaceChildren();
+    this.badges.clear();
     if (!track) return;
 
     const [x0, y0, x1, y1] = track.bounds;
@@ -62,10 +65,15 @@ export class TrackMapWidget {
     for (const c of track.corners) {
       const off = u * 7;
       const lx = c.x + c.nx * off, ly = c.y + c.ny * off;
-      el('line', { x1: c.x, y1: c.y, x2: lx, y2: ly, class: 'corner-tick', 'stroke-width': u * 0.35 }, g);
-      el('circle', { cx: lx, cy: ly, r, class: 'corner-badge', 'stroke-width': u * 0.35 }, g);
-      const t = el('text', { x: lx, y: ly, 'font-size': r * 1.15, class: 'corner-num' }, g);
+      const cg = el('g', { class: 'corner', 'data-n': c.n }, g);
+      // halo drawn on the track itself, only visible while flashing
+      el('circle', { cx: c.x, cy: c.y, r: r * 1.5, class: 'corner-halo' }, cg);
+      el('line', { x1: c.x, y1: c.y, x2: lx, y2: ly, class: 'corner-tick', 'stroke-width': u * 0.35 }, cg);
+      const badge = el('g', { class: 'corner-label' }, cg);
+      el('circle', { cx: lx, cy: ly, r, class: 'corner-badge', 'stroke-width': u * 0.35 }, badge);
+      const t = el('text', { x: lx, y: ly, 'font-size': r * 1.15, class: 'corner-num' }, badge);
       t.textContent = c.n;
+      this.badges.set(c.n, cg);
     }
 
     // cumulative length for placing the car by lap fraction
@@ -75,6 +83,20 @@ export class TrackMapWidget {
       this.cumLen.push(this.cumLen[i - 1] + Math.hypot(q[0] - p[0], q[1] - p[1]));
     }
     this.car = el('circle', { r: u * 1.8, class: 'car', 'stroke-width': u * 0.5, visibility: 'hidden' }, this.svg);
+  }
+
+  // Flash corners while the engineer talks about them.
+  flash(numbers, ms = 4000) {
+    for (const n of numbers) {
+      const g = this.badges.get(n);
+      if (!g) continue;
+      clearTimeout(this.flashTimers.get(n));
+      g.classList.remove('flash');
+      void g.getBBox(); // restart the animation if it is already flashing
+      g.classList.add('flash');
+      g.parentNode.appendChild(g); // draw on top of neighbouring badges
+      this.flashTimers.set(n, setTimeout(() => g.classList.remove('flash'), ms));
+    }
   }
 
   // frac: 0..1 around the lap (from lapDistance / trackLength), or null to hide

@@ -103,7 +103,32 @@ body.edit #edit-banner { display: block; }
 }
 .car { fill: #ffd400; stroke: #000; }
 
+/* engineer is talking about this corner */
+.corner-halo { fill: var(--accent); opacity: 0; }
+.corner-label { transform-box: fill-box; transform-origin: center; }
+.corner.flash .corner-halo { animation: halo 0.8s ease-in-out infinite; }
+.corner.flash .corner-label { animation: pop 0.8s ease-in-out infinite; }
+.corner.flash .corner-badge { fill: var(--accent); stroke: #fff; }
+.corner.flash .corner-tick { stroke: var(--accent); }
+@keyframes halo { 0%, 100% { opacity: 0.15; } 50% { opacity: 0.75; } }
+@keyframes pop { 0%, 100% { transform: scale(1.15); } 50% { transform: scale(1.6); } }
+
+/* last engineer call */
+.radio {
+  padding: 6px 10px 8px;
+  border-top: 1px solid var(--panel-border);
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text);
+  min-height: 2.2em;
+  transition: opacity 0.6s;
+}
+.radio.idle { opacity: 0.35; }
+.radio .who { color: var(--accent); font-weight: 700; margin-right: 6px; letter-spacing: 0.04em; }
+.status-dot.waiting { background: #f0a500; }
+
 .placeholder {
+  white-space: pre-line;
   position: absolute; inset: 0;
   display: flex; align-items: center; justify-content: center;
   text-align: center; padding: 16px;

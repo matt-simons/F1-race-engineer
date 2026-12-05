@@ -64,13 +64,18 @@ function createFrame(id, title, rect, onChange) {
 }
 
 // ---------- boot ----------
-const [trackData, savedLayout] = await Promise.all([api.getTracks(), api.getLayout()]);
+const savedLayout = await api.getLayout();
 const layout = { ...DEFAULT_LAYOUT, ...(savedLayout || {}) };
 layout.trackmap = { ...DEFAULT_LAYOUT.trackmap, ...(layout.trackmap || {}) };
 const save = () => api.saveLayout(layout);
 
+let trackData = null;   // from the engineer's hub
+let hubConnected = false;
+let telemetry = { connected: false };
+let lastLiveTrackId = null; // keep showing the game's track while paused / in menus
+
 function resolveTrack(id) {
-  if (id == null) return null;
+  if (id == null || !trackData) return null;
   const real = trackData.aliases[id] ?? id;
   return trackData.tracks[real] || null;
 }
@@ -82,13 +87,15 @@ const placeholder = document.createElement('div');
 placeholder.className = 'placeholder';
 frame.body.appendChild(placeholder);
 
+// last engineer call, under the map
+const radio = document.createElement('div');
+radio.className = 'radio idle';
+frame.el.insertBefore(radio, frame.el.querySelector('.resize-handle'));
+let radioTimer = null;
+
 // manual track picker (edit mode only) for previewing without the game
 const select = document.createElement('select');
 select.className = 'track-select';
-for (const t of Object.values(trackData.tracks).sort((a, b) => a.name.localeCompare(b.name))) {
-  select.add(new Option(t.name, t.id));
-}
-select.value = layout.manualTrackId;
 select.addEventListener('change', () => {
   layout.manualTrackId = +select.value;
   lastLiveTrackId = null;
@@ -97,26 +104,44 @@ select.addEventListener('change', () => {
 });
 frame.header.appendChild(select);
 
-let telemetry = { connected: false };
-let lastLiveTrackId = null; // keep showing the game's track while paused / in menus
+function fillPicker() {
+  select.replaceChildren();
+  for (const t of Object.values(trackData.tracks).sort((a, b) => a.name.localeCompare(b.name))) {
+    select.add(new Option(t.name, t.id));
+  }
+  select.value = layout.manualTrackId;
+}
+
+function showPlaceholder(text) {
+  map.setTrack(null);
+  placeholder.textContent = text;
+  placeholder.style.display = '';
+}
 
 function render() {
   const live = telemetry.connected && telemetry.trackId != null;
+  const dot = frame.el.querySelector('.status-dot');
+  dot.classList.toggle('live', live);
+  dot.classList.toggle('waiting', hubConnected && !live);
+
+  if (!trackData) {
+    frame.setSub('');
+    showPlaceholder('Waiting for the engineer…\nStart it with ./engineer.sh --overlay');
+    return;
+  }
   if (live) lastLiveTrackId = telemetry.trackId;
   const shownId = live ? telemetry.trackId : (lastLiveTrackId ?? layout.manualTrackId);
   const track = resolveTrack(shownId);
-  frame.setLive(telemetry.connected);
-
-  if (live && !track) {
-    map.setTrack(null);
-    placeholder.textContent = `No map for track id ${telemetry.trackId} yet`;
-    placeholder.style.display = '';
+  if (!track) {
     frame.setSub('');
+    showPlaceholder(`No map for track id ${shownId} yet`);
     return;
   }
   placeholder.style.display = 'none';
   map.setTrack(track);
-  frame.setSub(track ? `${track.name}${live ? '' : lastLiveTrackId != null ? ' · paused' : ' · preview'}` : '');
+  const status = live ? '' : !hubConnected ? ' · engineer offline'
+    : lastLiveTrackId != null ? ' · paused' : ' · preview';
+  frame.setSub(track.name + status);
 
   if (live && telemetry.lapDistance != null && telemetry.trackLength > 0) {
     map.setCarFraction(telemetry.lapDistance / telemetry.trackLength);
@@ -125,7 +150,24 @@ function render() {
   }
 }
 
+function onCall(call) {
+  // keep the corners lit for the call plus a moment to glance at the map
+  const ms = Math.max(3000, (call.duration || 2) * 1000 + 2000);
+  if (call.corners && call.corners.length) map.flash(call.corners, ms);
+  radio.replaceChildren();
+  const who = document.createElement('span');
+  who.className = 'who';
+  who.textContent = 'ENG';
+  radio.append(who, document.createTextNode(call.text));
+  radio.classList.remove('idle');
+  clearTimeout(radioTimer);
+  radioTimer = setTimeout(() => radio.classList.add('idle'), ms + 4000);
+}
+
+api.onTracks((t) => { trackData = t; fillPicker(); render(); });
+api.onHub((on) => { hubConnected = on; render(); });
 api.onTelemetry((s) => { telemetry = s; render(); });
+api.onCall(onCall);
 api.onEditMode((on) => document.body.classList.toggle('edit', on));
 addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && document.body.classList.contains('edit')) api.exitEdit();

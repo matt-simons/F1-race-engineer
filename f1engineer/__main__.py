@@ -2,6 +2,7 @@
 
     python -m f1engineer live              show live telemetry and record the session
     python -m f1engineer live --no-record  show live telemetry only
+    python -m f1engineer live --overlay    also open the in-game overlay
     python -m f1engineer replay FILE       play a recording through the console
     python -m f1engineer replay FILE --udp send a recording to port 20777 (test other tools)
     python -m f1engineer inspect FILE      summary of what a recording contains
@@ -14,6 +15,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
+import subprocess
 import signal
 import sys
 import time
@@ -21,6 +24,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import console
+from .hub import DEFAULT_HUB_PORT, Hub
 from .listener import DEFAULT_PORT, listen
 from .recording import Recorder, read_recording, replay, replay_to_udp
 from .state import SessionState
@@ -50,6 +54,44 @@ def _make_engineer(args, state: SessionState, log):
     return calls, eng
 
 
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _start_hub(args, state: SessionState, calls) -> Hub | None:
+    """Serve state + spoken calls to the overlay on localhost."""
+    if args.no_hub:
+        return None
+    try:
+        hub = Hub(state, port=args.hub_port).start()
+    except OSError as e:
+        print(f"[overlay] hub not started, port {args.hub_port} busy: {e}")
+        return None
+    if calls:
+        calls.on_play(hub.call_played)
+    print(f"[overlay] hub on http://127.0.0.1:{hub.port}")
+    return hub
+
+
+def _launch_overlay(args) -> subprocess.Popen | None:
+    """Start the Electron overlay in overlay/ (after `npm install` there)."""
+    if not args.overlay:
+        return None
+    exe = ROOT / "overlay" / "node_modules" / ".bin" / ("electron.cmd" if os.name == "nt" else "electron")
+    if not exe.exists():
+        print("[overlay] not installed: run `npm install` in the overlay folder first")
+        return None
+    env = {k: v for k, v in os.environ.items() if k != "LD_PRELOAD"}
+    env["F1_HUB_URL"] = f"http://127.0.0.1:{args.hub_port}"
+    cmd = [str(exe), str(ROOT / "overlay")]
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        cmd.append("--no-sandbox")  # Electron refuses to start as root otherwise
+    log_path = ROOT / "recordings" / "overlay.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    print(f"[overlay] starting (log: {log_path.relative_to(ROOT)})")
+    with open(log_path, "ab") as log:
+        return subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT)
+
+
 def cmd_live(args) -> int:
     # Treat closing the window / being killed like Ctrl+C so the file is saved.
     signal.signal(signal.SIGTERM, _raise_interrupt)
@@ -63,17 +105,23 @@ def cmd_live(args) -> int:
         path = Path(args.out_dir) / f"session_{datetime.now():%Y%m%d_%H%M%S}.f1rec"
         rec = Recorder(path)
         print(f"Recording to {path}")
+    hub = _start_hub(args, state, calls)
+    overlay = _launch_overlay(args) if hub else None
 
     def handle(data: bytes, t: float) -> None:
         if rec:
             rec.write(data, t)
         state.feed(data)
+        if hub:
+            hub.packet()
         if eng:
             eng.update()
 
     last = [0.0]
 
     def tick():
+        if hub:
+            hub.tick()
         if args.quiet:
             return
         now = time.monotonic()
@@ -90,6 +138,10 @@ def cmd_live(args) -> int:
     finally:
         if calls:
             calls.stop()
+        if overlay:
+            overlay.terminate()
+        if hub:
+            hub.stop()
         if rec:
             rec.close()
             print(f"\nSaved {rec.count} packets to {rec.path}")
@@ -104,10 +156,17 @@ def cmd_replay(args) -> int:
     state = SessionState()
     calls, eng = (_make_engineer(args, state, log=lambda _m: None) if args.speak
                   else (None, None))
+    hub = _start_hub(args, state, calls)
+    overlay = _launch_overlay(args) if hub else None
+    if overlay:
+        time.sleep(3.0)  # let the overlay connect before the replay starts
     last = 0.0
     try:
         for data in replay(args.file, args.speed):
             state.feed(data)
+            if hub:
+                hub.packet()
+                hub.tick()
             if eng:
                 eng.update()
             now = time.monotonic()
@@ -120,6 +179,10 @@ def cmd_replay(args) -> int:
     if calls:
         time.sleep(1.0)
         calls.stop()
+    if overlay:
+        overlay.terminate()
+    if hub:
+        hub.stop()
     return 0
 
 
@@ -226,6 +289,14 @@ def _engineer_args(p) -> None:
                    help="button that asks for a status update (default UDP_ACTION_2)")
 
 
+def _overlay_args(p) -> None:
+    p.add_argument("--overlay", action="store_true",
+                   help="open the in-game overlay (Electron app in overlay/)")
+    p.add_argument("--hub-port", type=int, default=DEFAULT_HUB_PORT,
+                   help=f"local port the overlay connects to (default {DEFAULT_HUB_PORT})")
+    p.add_argument("--no-hub", action="store_true", help="don't serve data to the overlay")
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="f1engineer", description="F1 23 race engineer")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -238,6 +309,7 @@ def main(argv=None) -> int:
     live.add_argument("--mute", action="store_true", help="no engineer, telemetry only")
     _voice_args(live)
     _engineer_args(live)
+    _overlay_args(live)
     live.set_defaults(fn=cmd_live)
 
     rp = sub.add_parser("replay", help="play back a recording")
@@ -248,6 +320,7 @@ def main(argv=None) -> int:
     rp.add_argument("--speak", action="store_true", help="run the engineer over the replay")
     _voice_args(rp)
     _engineer_args(rp)
+    _overlay_args(rp)
     rp.set_defaults(fn=cmd_replay)
 
     ins = sub.add_parser("inspect", help="summarise a recording")

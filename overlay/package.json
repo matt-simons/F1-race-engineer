@@ -1,13 +1,11 @@
 {
   "name": "f1-overlay",
   "version": "0.1.0",
-  "description": "In-game overlay for F1 23 with telemetry-driven widgets (POC: circuit map with numbered corners)",
+  "description": "In-game overlay for the F1 23 race engineer (fed by the engineer's hub)",
   "main": "src/main/main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "build:tracks": "node scripts/build-tracks.mjs",
-    "mock": "node scripts/mock-telemetry.js",
     "dist": "electron-builder --win portable"
   },
   "devDependencies": {
@@ -17,7 +15,13 @@
   "build": {
     "appId": "local.f1overlay",
     "productName": "F1 Overlay",
-    "files": ["src/**", "data/**", "assets/**", "package.json"],
-    "win": { "target": "portable" }
+    "files": [
+      "src/**",
+      "assets/**",
+      "package.json"
+    ],
+    "win": {
+      "target": "portable"
+    }
   }
 }

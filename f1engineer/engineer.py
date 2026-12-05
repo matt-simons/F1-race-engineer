@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import corners as corner_map
 from . import speech
 from .calls import P1, P2, CallManager
 from .state import SessionState
@@ -28,6 +29,10 @@ PRERENDER = [
 PENALTY_TYPES = {0: "Drive-through penalty.", 1: "Stop-go penalty.", 2: "Grid penalty.",
                  5: "That's a warning.", 6: "We've been disqualified.",
                  17: "That's a black and white flag. Careful."}
+
+# Infringements that happen at a corner (cutting it or running wide), so the
+# call can say which one.
+CORNER_INFRINGEMENTS = {7, 8, 9, 25, 26, 27, 28, 29}
 
 
 class Engineer:
@@ -76,9 +81,22 @@ class Engineer:
             if lap["current_lap_invalid"] and self._invalid_called_lap != n \
                     and lap["driver_status"] in (1, 4):
                 self._invalid_called_lap = n
-                self.calls.say("Track limits, that lap's deleted.", P2, key="invalid")
+                turn = self.corner_here()
+                if turn:
+                    self.calls.say(f"Track limits at Turn {turn}, that lap's deleted.", P2,
+                                   key="invalid", corners=[turn])
+                else:
+                    self.calls.say("Track limits, that lap's deleted.", P2, key="invalid")
             if self.calls.mode == "race":
                 self._track_position(lap["car_position"])
+
+    def corner_here(self) -> int | None:
+        """Number of the corner the player is at, from the shared corner map."""
+        s = self.state
+        if not s.session or not s.lap:
+            return None
+        return corner_map.corner_at(s.session["track_id"], s.lap["lap_distance"],
+                                    s.session["track_length"])
 
     # -- individual calls ------------------------------------------------
     def _radio_check(self) -> None:
@@ -148,8 +166,14 @@ class Engineer:
                 text = f"{e['time_s']} second penalty."
             else:
                 text = PENALTY_TYPES.get(ptype)
+            turn = (self.corner_here()
+                    if e.get("infringement_type") in CORNER_INFRINGEMENTS else None)
+            if text and turn:
+                text = (f"Track limits warning, Turn {turn}." if ptype == 5
+                        else f"{text[:-1]}, Turn {turn}.")
             if text:
-                self.calls.say(text, P1 if ptype != 5 else P2, key="penalty")
+                self.calls.say(text, P1 if ptype != 5 else P2, key="penalty",
+                               corners=[turn] if turn else None)
         elif code == "RDFL":
             self.calls.say("Red flag, red flag. Session stopped.", P1, key="red_flag")
         elif code == "CHQF" and self.calls.mode == "race":

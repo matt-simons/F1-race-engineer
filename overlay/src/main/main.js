@@ -1,13 +1,12 @@
 const { app, BrowserWindow, globalShortcut, ipcMain, screen, Tray, Menu, nativeImage } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
-const { TelemetryListener } = require('./telemetry');
+const { HubClient } = require('./hub');
 
 const DEFAULT_CONFIG = {
   toggleHotkey: 'Shift+F12',   // show / hide the overlay (MangoHud-style)
   editHotkey: 'Shift+F11',     // unlock widgets to drag / resize / pick track
-  udpPort: 20777,
-  udpHost: '0.0.0.0',
+  hubUrl: 'http://127.0.0.1:20780', // the engineer's hub (python -m f1engineer live)
   startVisible: true,
   display: 'primary',          // or a display index (0, 1, ...)
 };
@@ -22,6 +21,8 @@ function readJson(file, fallback) {
 
 function loadConfig() {
   const cfg = { ...DEFAULT_CONFIG, ...readJson(configPath(), {}) };
+  delete cfg.udpPort; // from before the overlay read the engineer's hub
+  delete cfg.udpHost;
   // write the file back so users can find and edit it
   try {
     fs.mkdirSync(userDir(), { recursive: true });
@@ -34,7 +35,9 @@ let win = null;
 let tray = null;
 let config = DEFAULT_CONFIG;
 let editMode = false;
-let telemetry = null;
+let hub = null;
+let hubUrl = DEFAULT_CONFIG.hubUrl;
+let hubConnected = false;
 let lastState = { connected: false };
 
 function pickDisplay() {
@@ -71,6 +74,8 @@ function createWindow() {
   win.setIgnoreMouseEvents(true, { forward: true });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.webContents.on('did-finish-load', () => {
+    if (hub && hub.tracks) win.webContents.send('tracks', hub.tracks);
+    win.webContents.send('hub', hubConnected);
     win.webContents.send('telemetry', lastState);
     if (config.startVisible) win.showInactive();
   });
@@ -120,12 +125,14 @@ function registerHotkeys() {
 function refreshTray() {
   if (!tray) return;
   const visible = !!(win && win.isVisible());
-  tray.setToolTip(`F1 Overlay — ${lastState.connected ? 'telemetry live' : 'waiting for game'}`);
+  const status = !hubConnected ? 'waiting for the engineer'
+    : lastState.connected ? 'live' : 'waiting for the game';
+  tray.setToolTip(`F1 Overlay — ${status}`);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: `${visible ? 'Hide' : 'Show'} overlay\t${config.toggleHotkey}`, click: toggleVisible },
     { label: `${editMode ? 'Lock' : 'Edit'} layout\t${config.editHotkey}`, click: () => setEditMode(!editMode) },
     { type: 'separator' },
-    { label: `UDP port ${config.udpPort}`, enabled: false },
+    { label: `Engineer: ${hubConnected ? 'connected' : 'not running'}`, enabled: false },
     { label: 'Open settings folder', click: () => require('electron').shell.openPath(userDir()) },
     { type: 'separator' },
     { label: 'Quit', click: () => app.quit() },
@@ -139,30 +146,30 @@ function createTray() {
   refreshTray();
 }
 
-function startTelemetry() {
-  telemetry = new TelemetryListener({ port: config.udpPort, host: config.udpHost });
-  let pending = null;
-  let timer = null;
-  telemetry.on('update', (s) => {
-    const connectionChanged = s.connected !== lastState.connected;
-    lastState = s;
-    if (connectionChanged) refreshTray();
-    // LapData arrives up to 60Hz; forward at most ~30Hz
-    pending = s;
-    if (!timer) {
-      timer = setTimeout(() => {
-        timer = null;
-        if (win && !win.isDestroyed()) win.webContents.send('telemetry', pending);
-      }, 33);
-    }
-  });
-  telemetry.on('listening', (port) => console.log(`Listening for F1 23 telemetry on UDP ${port}`));
-  telemetry.on('error', (err) => console.error('Telemetry socket error:', err.message));
-  telemetry.start();
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
-ipcMain.handle('get-tracks', () =>
-  JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'data', 'tracks.json'), 'utf8')));
+function startHub() {
+  hub = new HubClient(hubUrl);
+  hub.on('tracks', (t) => send('tracks', t));
+  hub.on('connection', (on) => {
+    hubConnected = on;
+    if (!on) lastState = { connected: false };
+    send('hub', on);
+    send('telemetry', lastState);
+    refreshTray();
+  });
+  hub.on('state', (s) => {
+    const changed = s.connected !== lastState.connected;
+    lastState = s;
+    send('telemetry', s);
+    if (changed) refreshTray();
+  });
+  hub.on('call', (c) => send('call', c));
+  hub.start();
+}
+
 ipcMain.handle('get-layout', () => readJson(layoutPath(), null));
 ipcMain.handle('get-config', () => config);
 ipcMain.on('save-layout', (_e, layout) => {
@@ -176,14 +183,15 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', () => setVisible(true));
   app.whenReady().then(() => {
     config = loadConfig();
+    hubUrl = process.env.F1_HUB_URL || config.hubUrl;
     createWindow();
     createTray();
     registerHotkeys();
-    startTelemetry();
+    startHub();
   });
   app.on('will-quit', () => {
     globalShortcut.unregisterAll();
-    if (telemetry) telemetry.stop();
+    if (hub) hub.stop();
   });
   app.on('window-all-closed', () => app.quit());
 }

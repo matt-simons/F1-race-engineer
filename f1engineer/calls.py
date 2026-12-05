@@ -11,6 +11,10 @@ enough time before the next braking zone to finish the sentence. The next
 braking zone comes from your reference lap (best valid lap, or the last
 completed lap until you have one).
 
+Each call can carry the corners it's about (given, or read from "Turn 4" in
+the text); listeners added with on_play() get the call as it starts playing,
+so the overlay can flash those corners while the engineer speaks.
+
 Each call can have a key. Calls with the same key replace each other in the
 queue, and a key on cool-down is dropped rather than repeated.
 """
@@ -24,6 +28,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import corners as corner_map
 from .state import LapTrace, SessionState
 from .voice import Player, Voice, estimate_duration, wav_duration
 
@@ -49,6 +54,7 @@ class Call:
     duration: float = 0.0
     ready: bool = False
     seq: int = 0
+    corners: list[int] = field(default_factory=list)
 
     def expired(self, now: float) -> bool:
         limit = self.expires_s if self.expires_s is not None else DEFAULT_EXPIRY[self.priority]
@@ -158,6 +164,7 @@ class CallManager:
         self._render_q: queue.Queue[Call] = queue.Queue()
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
+        self._play_listeners: list[Callable[[Call], None]] = []
 
     # -- public ------------------------------------------------------------
     @property
@@ -167,7 +174,8 @@ class CallManager:
         return (self.state.session or {}).get("session_category", "practice")
 
     def say(self, text: str, priority: int = P2, key: str | None = None,
-            expires_s: float | None = None, cooldown_s: float = 0.0) -> Call | None:
+            expires_s: float | None = None, cooldown_s: float = 0.0,
+            corners: list[int] | None = None) -> Call | None:
         now = self.clock()
         with self._lock:
             if key and cooldown_s and now - self.last_spoken.get(key, -1e9) < cooldown_s:
@@ -175,7 +183,8 @@ class CallManager:
             if key:
                 self.queue = [c for c in self.queue if c.key != key]
             self._seq += 1
-            call = Call(text, priority, key, expires_s, cooldown_s, created=now, seq=self._seq)
+            call = Call(text, priority, key, expires_s, cooldown_s, created=now, seq=self._seq,
+                        corners=list(corners) if corners else corner_map.mentioned(text))
             self.queue.append(call)
         if self._threaded:
             self._render_q.put(call)
@@ -185,9 +194,13 @@ class CallManager:
 
     def repeat_last(self) -> None:
         if self.last_call:
-            self.say(self.last_call.text, P1, key="repeat")
+            self.say(self.last_call.text, P1, key="repeat", corners=self.last_call.corners)
         else:
             self.say("Nothing to repeat yet.", P1, key="repeat")
+
+    def on_play(self, fn: Callable[[Call], None]) -> None:
+        """fn(call) runs whenever a call starts playing."""
+        self._play_listeners.append(fn)
 
     def start(self) -> None:
         for target in (self._render_loop, self._speak_loop):
@@ -270,4 +283,9 @@ class CallManager:
             lap_num = self.state.lap["current_lap_num"] if self.state.lap else 0
             self.p3_count[lap_num] = self.p3_count.get(lap_num, 0) + 1
         self.history.append((now, call))
+        for fn in self._play_listeners:
+            try:
+                fn(call)
+            except Exception as e:  # a listener must never stop the engineer
+                self.log(f"[engineer] play listener failed: {e}")
         return call

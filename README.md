@@ -1,6 +1,8 @@
 # F1 23 Race Engineer
 
-A race engineer for F1 23 that reads the game's live telemetry and coaches you over voice: tyre and brake temperatures, wear, lock-ups, traction, braking points, turn-in and race strategy. Urgent calls come from fast local rules; deeper coaching comes from Claude Haiku; speech is a free local voice (Piper).
+A race engineer for F1 23 that reads the game's live telemetry and coaches you over voice: tyre and brake temperatures, wear, lock-ups, traction, braking points, turn-in and race strategy. Urgent calls come from fast local rules; deeper coaching comes from Claude Haiku; speech is a free local voice (Piper). An optional in-game overlay shows a map of the circuit with numbered corners and **flashes the corner the engineer is talking about**.
+
+![Overlay: Turn 12 flashing as the engineer calls track limits](overlay/docs/screenshot.png)
 
 **Status: Milestones 1–2 done.** It reads the game's telemetry, records sessions, and the engineer talks: radio check, lap times against your best, track-limit deletions, position changes, safety car and flags, penalties, and answers to your controller buttons. It only talks on straights, never in braking zones. Coaching (lock-ups, temps, wear) comes next. The full plan is in [`docs/PLAN.md`](docs/PLAN.md).
 
@@ -73,6 +75,7 @@ From this folder in a terminal. On Linux, `./engineer.sh` = `live`; for the othe
 python -m f1engineer live                 # engineer + live readout, records to recordings/
 python -m f1engineer live --mute          # telemetry only, no engineer
 python -m f1engineer live --mode race     # force a mode (normally picked from the session)
+python -m f1engineer live --overlay       # also open the in-game overlay
 python -m f1engineer inspect recordings/session_XXXX.f1rec   # laps, assists, packet counts
 python -m f1engineer export  recordings/session_XXXX.f1rec   # one CSV per lap
 python -m f1engineer replay  recordings/session_XXXX.f1rec --speak   # rerun the engineer on a recording
@@ -113,11 +116,41 @@ python -m unittest discover -s tests -t .
 | `f1engineer/engineer.py` | What the engineer says and when (events, laps, buttons) |
 | `f1engineer/speech.py` | Radio-style numbers ("1 29.4", "four tenths") |
 | `f1engineer/simulate.py` | Builds fake packets for tests and demos |
+| `f1engineer/corners.py` | Corner map: which corner the car is at, which corners a call mentions |
+| `f1engineer/hub.py` | Local server that streams state and spoken calls to the overlay |
+| `f1engineer/data/tracks.json` | Circuit maps with numbered corners (built by `scripts/build_tracks.py`) |
+| `overlay/` | In-game overlay (Electron) |
+| `scripts/build_tracks.py` | Rebuilds the circuit maps from `f1-circuits.geojson` + `track_meta.py` |
 | `engineer.sh` | Linux launcher (terminal or Steam launch option) |
 | `scripts/setup-linux.sh` | One-off Linux setup |
 
-## Overlay (POC)
-[`overlay/`](overlay/) is a separate Electron app: an in-game overlay you show or hide with a hotkey (`Shift+F12`). So far it has one widget, a circuit map with numbered corners and your car's position. See [`overlay/README.md`](overlay/README.md).
+## In-game overlay
+A transparent window on top of the game, shown or hidden with a hotkey like MangoHud or the Steam overlay. Its first widget is a **track map**: the circuit with numbered corners and your car going round. When the engineer mentions a corner ("Track limits at Turn 12"), that corner **flashes on the map** while the call plays, and the call shows as text under the map.
+
+The engineer is the only thing listening to the game. It passes what the overlay needs over a small local server (`127.0.0.1:20780`), so the game's telemetry settings stay the same.
+
+**Setup (one-off):** the overlay is an Electron app and needs [Node.js](https://nodejs.org) (on Bazzite: `brew install node`). `scripts/setup-linux.sh` installs it if Node is there; or by hand:
+```
+cd overlay && npm install
+```
+
+**Start:** `./engineer.sh --overlay` (or `python -m f1engineer live --overlay`). The overlay can also be started on its own with `npm start` in `overlay/`; it connects whenever the engineer is running.
+
+| Key | Action |
+|---|---|
+| `Shift+F12` | Show / hide the overlay |
+| `Shift+F11` | Edit mode: drag the header to move, the corner to resize, pick a track to preview. `Esc` to lock |
+
+Hotkeys and the hub address are in `config.json` in the overlay's settings folder (tray icon → *Open settings folder*).
+
+**Limits for now:**
+- Play in **borderless windowed**, in Desktop Mode. Windows can't be drawn over an exclusive-fullscreen game, and Bazzite's **Gaming Mode only shows the game's own window**, so the overlay won't appear there.
+- On a Wayland desktop the global hotkey may not register; use the tray icon instead.
+- Corner positions come from real circuit outlines, numbered automatically against the official corner count (see [`overlay/README.md`](overlay/README.md#track-data-and-corner-numbers)). A few tracks may have a number one bend off.
+
+**Which calls flash a corner:** any call that says "Turn N" (so later coaching calls get it for free), plus track-limit deletions and corner-cutting warnings, which now name the corner where they happened.
+
+Try it without the game: run `./engineer.sh --overlay`, then in a second terminal `python -m f1engineer.simulate --track-limits` (lap 2 is deleted at Turn 12).
 
 ## Roadmap
 1. ~~Telemetry in~~ ✅

@@ -27,6 +27,9 @@ F1 23 ──UDP 127.0.0.1:20777──► Ingest ──► State store ──► 
                                (decode)   (per-lap,        ├ Rules engine (real-time, no AI)
                                            per-corner)     └ Haiku coach (between laps / on straights)
         Controller button ──► Event packet ──► "Ask engineer" / "Repeat"
+                                                          │
+                              Hub (localhost SSE) ◄───────┘ spoken calls + live state
+                                  └──► In-game overlay: track map, corner flashes
 ```
 
 **Two-speed brain, the key design decision:**
@@ -45,7 +48,7 @@ Haiku never sees raw 60 Hz data. The app turns each lap into a small JSON summar
 
 ### 3.2 State store
 - Per-lap trace keyed by **lap distance**, so laps can be compared metre by metre. ✅ (M1)
-- **Track map / corner model**: auto-detected on your first clean lap (corners = big braking + steering zones), saved per track. Optional hand-edited names.
+- **Track map / corner model**: numbered corners per track from real circuit outlines (`f1engineer/data/tracks.json`, shared with the overlay) ✅. Next: refine with braking + steering zones from your first clean lap, saved per track. Optional hand-edited names.
 - **Reference lap**: your personal best clean lap, updated automatically. Later: import a faster ghost.
 
 ### 3.3 Analysis: what it coaches
@@ -78,7 +81,12 @@ Haiku never sees raw 60 Hz data. The app turns each lap into a small JSON summar
 ### 3.6 Text-to-speech: Piper ✅ (M2; espeak-ng / Windows voice as fallback; PipeWire playback on Linux)
 - Free, local, low delay. Optional radio effect. Common phrases pre-rendered for zero delay.
 
-### 3.7 Haiku integration
+### 3.7 In-game overlay ✅ (POC)
+- Electron window over the game (borderless windowed, Desktop Mode), hotkey show/hide.
+- Fed by the engineer's local hub, never by UDP directly.
+- Track map widget: numbered corners, car position, and the corners each spoken call mentions flash while it plays.
+
+### 3.8 Haiku integration
 - End-of-lap (and on push-to-talk) summary → Haiku → structured calls with priority and corner.
 - Terse radio persona, one fix at a time. Hard monthly cost cap. Rules engine keeps working offline.
 
